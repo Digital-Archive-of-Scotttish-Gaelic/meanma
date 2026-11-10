@@ -18,7 +18,8 @@
             "MEANMA_TEST_DATABASE=1 zsh tests/security/csrf_http.sh",
             "MEANMA_TEST_DATABASE=1 zsh tests/security/login_http.sh",
             "MEANMA_TEST_DATABASE=1 zsh tests/security/phase5_http.sh",
-            "MEANMA_TEST_DATABASE=1 zsh tests/security/frequency_export_http.sh"
+            "MEANMA_TEST_DATABASE=1 zsh tests/security/frequency_export_http.sh",
+            "MEANMA_TEST_DATABASE=1 php tests/security/session_http.php"
         ],
         "test": [
             "@test:unit",

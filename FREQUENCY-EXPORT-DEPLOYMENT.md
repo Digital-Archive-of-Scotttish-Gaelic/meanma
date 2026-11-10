@@ -8,7 +8,7 @@ git pull
 composer install --no-dev --prefer-dist --optimize-autoloader
 ```
 
-The tracked web entry point loads `vendor/autoload.php` directly. Do not move
+The tracked application bootstrap loads `vendor/autoload.php` before the deployment-specific configuration. Do not move
 Composer bootstrapping into `includes/include.php`: that file is
 deployment-specific and excluded from Git, so doing so makes local and server
 behavior diverge. After deployment, confirm that `vendor/autoload.php` and the

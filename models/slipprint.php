@@ -3,7 +3,7 @@
 
 namespace models;
 
-require_once "includes/include.php";
+require_once __DIR__ . '/../includes/applicationBootstrap.php';
 require_once "TCPDF/tcpdf.php";
 
 class slipprint

@@ -1,11 +1,13 @@
 <?php
 
 /** Prevent browser cache, at least during development */
-session_cache_limiter('nocache');
+if (session_status() !== PHP_SESSION_ACTIVE) {
+	session_cache_limiter('nocache');
+}
 /**  */
 
-require_once "include.php";
-require_once "securityBootstrap.php";
+require_once __DIR__ . '/applicationBootstrap.php';
+require_once __DIR__ . '/securityBootstrap.php';
 
 $name = "";
 //check login state

@@ -2,7 +2,7 @@
 
 namespace models;
 
-require_once 'includes/include.php';
+require_once __DIR__ . '/includes/applicationBootstrap.php';
 require_once 'includes/securityBootstrap.php';
 
 $action = (string) ($_POST['action'] ?? $_GET['action'] ?? '');

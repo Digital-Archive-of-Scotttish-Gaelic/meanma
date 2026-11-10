@@ -111,7 +111,7 @@ SQL);
     putenv('MEANMA_RATE_LIMIT_DIR=' . $rateLimitDirectory);
     putenv('MEANMA_COOKIE_SECURE=0');
     putenv('MEANMA_DISABLE_EMAIL=1');
-    require_once __DIR__ . '/../../includes/include.php';
+    require_once __DIR__ . '/../../includes/applicationBootstrap.php';
 
     $active = users::getUser('active@example.test');
     $inactive = users::getUser('inactive@example.test');

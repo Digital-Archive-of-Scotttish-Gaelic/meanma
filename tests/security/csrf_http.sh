@@ -112,10 +112,10 @@ http_status=$(curl -sS -b "$test_tmp/anonymous.cookies" -c "$test_tmp/anonymous.
 assert_status 403 "$http_status" 'Login without CSRF token'
 
 curl -sS -c "$test_tmp/first.cookies" "http://127.0.0.1:$port/index.php?loginAction=loginPage" -o "$test_tmp/first-login.html"
-session_before=$(awk '$6 == "MEANMASESSID" {print $7}' "$test_tmp/first.cookies")
+session_before=$(awk 'NF == 7 {print $7}' "$test_tmp/first.cookies" | tail -n 1)
 first_pre_login_csrf=$(perl -0777 -ne 'print $1 if /name="loginAction" value="login".*?name="_csrf" value="([^"]+)"/s' "$test_tmp/first-login.html")
 login_session "$test_tmp/first.cookies" first
-session_after=$(awk '$6 == "MEANMASESSID" {print $7}' "$test_tmp/first.cookies")
+session_after=$(awk 'NF == 7 {print $7}' "$test_tmp/first.cookies" | tail -n 1)
 post_login_csrf=$(perl -ne 'print $1 if /name="csrf-token" content="([^"]+)"/' "$test_tmp/first-home.html")
 [[ -n "$post_login_csrf" ]]
 checks=$((checks + 1))

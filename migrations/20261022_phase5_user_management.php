@@ -8,7 +8,7 @@ if (PHP_SAPI !== 'cli') {
 }
 
 chdir(dirname(__DIR__));
-require_once 'includes/include.php';
+require_once __DIR__ . '/../includes/applicationBootstrap.php';
 
 $connection = (new models\database())->getDatabaseHandle();
 $schema = (string) $connection->query('SELECT DATABASE()')->fetchColumn();
