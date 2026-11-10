@@ -41,6 +41,9 @@ class corpus
                 if (isset($_GET["q"])) {    //query, so show the search results
                     $params["q"] = htmlspecialchars($_GET["q"]);
                     $params["mode"] = htmlspecialchars($_GET["mode"]);
+                    $params["order"] = in_array($_GET["order"] ?? '', ['native', 'chronological'], true)
+                        ? $_GET["order"]
+                        : 'chronological';
                     $texts = "";
                     if ($_GET["selectedDates"]) {
                         $dates = explode("-", $_GET["selectedDates"]);

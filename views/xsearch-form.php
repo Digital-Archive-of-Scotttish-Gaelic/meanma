@@ -1,5 +1,10 @@
 <?php
 
+$selectedOrder = ($_GET['order'] ?? '') === 'native' ? 'native' : 'chronological';
+$nativeChecked = $selectedOrder === 'native' ? 'checked' : '';
+$chronologicalChecked = $selectedOrder === 'chronological' ? 'checked' : '';
+$dictionaryOrder = models\dictionaryorder::normalize($_GET['dictionary-order'] ?? 'desc');
+
 echo <<<HTML
 			<div class="row">
 				<div class="col">
@@ -11,6 +16,7 @@ echo <<<HTML
 		            <div class="input-group-append">
 		              <input type="hidden" name="m" value="corpus">
 		              <input type="hidden" name="a" value="xsearch"/>
+		              <input type="hidden" name="dictionary-order" value="{$dictionaryOrder}"/>
 		              <input type="hidden" name="id" value="{$_GET["id"]}">
 		              <button name="submit" class="btn btn-primary" type="submit">search</button>
 		            </div>
@@ -87,20 +93,12 @@ echo <<<HTML
 		        <div class="form-group">
 		          <p>Order results:</p>
 		          <div class="form-check form-check-inline">
-		            <input class="form-check-input" type="radio" name="order" id="offDateRadio" value="off" checked>
-		            <label class="form-check-label" for="offDateRadio">off</label>
+		            <input class="form-check-input" type="radio" name="order" id="nativeOrderRadio" value="native" {$nativeChecked}>
+		            <label class="form-check-label" for="nativeOrderRadio">native corpus order</label>
 		          </div>
 		          <div class="form-check form-check-inline">
-		            <input class="form-check-input" type="radio" name="order" id="ascDateRadio" value="dateAsc">
-		            <label class="form-check-label" for="ascDateRadio">date ascending</label>
-		          </div>
-		          <div class="form-check form-check-inline">
-		            <input class="form-check-input" type="radio" name="order" id="descDateRadio" value="dateDesc">
-		            <label class="form-check-label" for="ascDateRadio">date descending</label>
-		          </div>
-		          <div class="form-check form-check-inline">
-		            <input class="form-check-input" type="radio" name="order" id="randomDateRadio" value="random">
-		            <label class="form-check-label" for="randomDateRadio">random</label>
+		            <input class="form-check-input" type="radio" name="order" id="chronologicalOrderRadio" value="chronological" {$chronologicalChecked}>
+		            <label class="form-check-label" for="chronologicalOrderRadio">date ascending</label>
 		          </div>
 		          <!--div class="form-check form-check-inline">
 		            <input class="form-check-input" type="radio" name="order" id="precedingWordRadio" value="precedingWord">

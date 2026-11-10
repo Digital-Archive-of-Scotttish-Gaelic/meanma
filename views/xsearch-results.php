@@ -263,7 +263,7 @@
 </style>
 
 
-<div class="xsearch-shell"><p class="xsearch-back"><a href="index.php?m=corpus&a=xsearch&id=<?= $_GET["id"] ?>" title="Back to search">&larr; Back to search</a></p>
+<div class="xsearch-shell"><p class="xsearch-back"><a href="index.php?<?= htmlspecialchars(http_build_query(['m' => 'corpus', 'a' => 'xsearch', 'id' => $_GET['id'] ?? '0', 'order' => $params['order'] ?? 'chronological', 'dictionary-order' => models\dictionaryorder::normalize($_GET['dictionary-order'] ?? 'desc')]), ENT_QUOTES, 'UTF-8') ?>" title="Back to search">&larr; Back to search</a></p>
 
 
 
@@ -309,8 +309,12 @@ HTML;
 
         $model = new models\xsearch($_GET, true, $this->_db);
 
-        $params = $_GET;
-        $searchResults = $model->getResults($params, 'xforms');
+        $searchResults = $model->getResults(array_merge($_GET, $params), 'xforms');
+
+        if (isset($searchResults['error'])) {
+            echo '<div class="alert alert-warning">' . htmlspecialchars($searchResults['error'], ENT_QUOTES, 'UTF-8') . '</div>';
+            return;
+        }
 
         // No results
         if (empty($searchResults) || empty($searchResults['form'])) {
@@ -322,32 +326,17 @@ HTML;
         $headForm = $searchResults['head-form'] ?? '';
         $totalResults = (int)($searchResults['count'] ?? 0);
 
-        // Dictionary forms default to most frequent first.
-        // Preserve the API order for equal counts so the sort is stable/predictable.
         $dictionaryForms = array_values($searchResults['form']);
-        foreach ($dictionaryForms as $i => &$dictionaryForm) {
-            $dictionaryForm['_original_order'] = $i;
-        }
-        unset($dictionaryForm);
-
-        usort($dictionaryForms, static function ($a, $b) {
-            $countA = (int)($a['count'] ?? 0);
-            $countB = (int)($b['count'] ?? 0);
-
-            if ($countA === $countB) {
-                return ($a['_original_order'] ?? 0) <=> ($b['_original_order'] ?? 0);
-            }
-
-            return $countB <=> $countA;
-        });
+        $dictionaryOrder = models\dictionaryorder::normalize($_GET['dictionary-order'] ?? 'desc');
 
         echo '<div class="dictionary-heading"><h4>' . htmlspecialchars($headForm) . '</h4>';
         echo '<h5>' . number_format($totalResults) . ' results</h5>';
         echo '<div class="dictionary-sort">';
         echo '<label for="dictionaryFrequencySort">Order forms</label>';
         echo '<select id="dictionaryFrequencySort" class="form-control">';
-        echo '<option value="desc" selected>Most frequent first</option>';
-        echo '<option value="asc">Least frequent first</option>';
+        foreach (['desc' => 'Most frequent', 'asc' => 'Least frequent', 'chronological' => 'Chronological (earliest first)'] as $value => $label) {
+            echo '<option value="' . $value . '"' . ($dictionaryOrder === $value ? ' selected' : '') . '>' . $label . '</option>';
+        }
         echo '</select>';
         echo '</div></div>';
 
@@ -445,26 +434,33 @@ HTML;
 
     <script>
         $(function () {
+            let currentDictionaryOrder = $('#dictionaryFrequencySort').val();
             $('#dictionaryFrequencySort').on('change', function () {
-                var direction = $(this).val();
-                var $tbody = $('.dictionary-forms > tbody');
-                var rows = $tbody.children('tr.dictionary-form-row').get();
+                const selectedOrder = $(this).val();
+                const url = new URL(window.location.href);
+                url.searchParams.set('dictionary-order', selectedOrder);
+                url.searchParams.delete('page');
+                url.searchParams.delete('start');
+                if (selectedOrder === 'chronological' || currentDictionaryOrder === 'chronological') {
+                    window.location.assign(url.toString());
+                    return;
+                }
 
-                rows.sort(function (a, b) {
-                    var countA = parseInt(a.getAttribute('data-count'), 10) || 0;
-                    var countB = parseInt(b.getAttribute('data-count'), 10) || 0;
-
-                    if (countA === countB) {
-                        return (parseInt(a.getAttribute('data-original-order'), 10) || 0) -
-                            (parseInt(b.getAttribute('data-original-order'), 10) || 0);
-                    }
-
-                    return direction === 'asc' ? countA - countB : countB - countA;
+                const tbody = $('.dictionary-forms > tbody');
+                const rows = tbody.children('tr.dictionary-form-row').get();
+                rows.sort(function (left, right) {
+                    const comparison = Number(left.dataset.count) - Number(right.dataset.count);
+                    return (selectedOrder === 'asc' ? comparison : -comparison) ||
+                        (Number(left.dataset.originalOrder) - Number(right.dataset.originalOrder));
                 });
-
-                $.each(rows, function (_, row) {
-                    $tbody.append(row);
-                });
+                rows.forEach(function (row) { tbody.append(row); });
+                window.history.replaceState(null, '', url.toString());
+                const backLink = $('.xsearch-back a');
+                const backUrl = new URL(backLink.attr('href'), window.location.href);
+                backUrl.searchParams.set('dictionary-order', selectedOrder);
+                backLink.attr('href', backUrl.toString());
+                currentDictionaryOrder = selectedOrder;
+                $(document).trigger('dictionary-order-changed');
             });
         });
     </script>
@@ -485,6 +481,7 @@ HTML;
         const q = "<?= addslashes($params['q']) ?>";
         const mode = "<?= addslashes($params['mode']) ?>";
         const text = "<?= addslashes($params['text']) ?>";
+        const order = "<?= addslashes($params['order'] ?? 'chronological') ?>";
 
         let pageSize = 10;
         let totalResults = null;
@@ -499,6 +496,7 @@ HTML;
                 '&q=' + encodeURIComponent(q) +
                 '&mode=' + encodeURIComponent(mode) +
                 '&text=' + encodeURIComponent(text) +
+                '&order=' + encodeURIComponent(order) +
                 '&start=' + start +
                 '&limit=' + pageSize +
                 '&include-total=' + (includeTotal ? 'true' : 'false');
@@ -506,6 +504,15 @@ HTML;
             $('#loadingMessage').show();
 
             $.getJSON(xsearchUrl, function (rawData) {
+
+                if (rawData && rawData.error) {
+                    $('#loadingMessage').html(
+                        '<div class="alert alert-warning mb-0">' +
+                        $('<div>').text(rawData.error).html() +
+                        '</div>'
+                    );
+                    return;
+                }
 
                 if (!rawData || !rawData.rows || rawData.rows.length === 0) {
 
@@ -906,6 +913,7 @@ HTML;
     $(function () {
         const dictionaryStates = {};
         const dictionaryTextFilter = "<?= addslashes($params['text'] ?? '') ?>";
+        const dictionaryOccurrenceOrder = <?= json_encode(($params['order'] ?? 'chronological') === 'native' ? 'native' : 'chronological') ?>;
 
         function updateDictionarySummary(formNum, pageNumber, resultCount) {
             const state = dictionaryStates[formNum];
@@ -928,6 +936,7 @@ HTML;
         function loadDictionaryPage(formNum, pageNumber) {
             const state = dictionaryStates[formNum];
             if (!state) return;
+            const requestVersion = state.requestVersion = (state.requestVersion || 0) + 1;
 
             const start = ((pageNumber - 1) * state.pageSize) + 1;
             const table = $('#form-' + formNum);
@@ -941,11 +950,23 @@ HTML;
                 '&head-form=' + encodeURIComponent(state.headForm) +
                 '&pos=' + encodeURIComponent(state.pos) +
                 '&text=' + encodeURIComponent(dictionaryTextFilter) +
+                '&order=' + encodeURIComponent(dictionaryOccurrenceOrder) +
                 '&start=' + start +
                 '&limit=' + state.pageSize +
                 '&include-total=false';
 
             $.getJSON(url, function (rawData) {
+                if (state.requestVersion !== requestVersion) return;
+                if (rawData && rawData.error) {
+                    $('#loadingImage-' + formNum).hide();
+                    table.html(
+                        '<tbody><tr><td class="alert alert-warning">' +
+                        $('<div>').text(rawData.error).html() +
+                        '</td></tr></tbody>'
+                    );
+                    return;
+                }
+
                 const rows = (rawData && rawData.rows) ? rawData.rows : [];
 
                 if (rows.length === 0) {
@@ -982,6 +1003,7 @@ HTML;
                     data: JSON.stringify({tids, wids}),
 
                     success: function ({textMeta, slipMeta}) {
+                        if (state.requestVersion !== requestVersion) return;
                         const textMap = new Map(
                             (textMeta || []).map(meta => [String(meta.tid), meta])
                         );
@@ -1012,11 +1034,13 @@ HTML;
                     },
 
                     error: function (xhr, status, error) {
+                        if (state.requestVersion !== requestVersion) return;
                         console.error('Dictionary metadata lookup failed:', status, error);
                         $('#loadingImage-' + formNum).hide();
                     }
                 });
             }).fail(function (xhr, status, error) {
+                if (state.requestVersion !== requestVersion) return;
                 console.error('Dictionary search failed:', status, error);
                 $('#loadingImage-' + formNum).hide();
             });
@@ -1046,6 +1070,13 @@ HTML;
                 }
             });
         }
+
+        $(document).on('dictionary-order-changed', function () {
+            Object.keys(dictionaryStates).forEach(function (formNum) {
+                rebuildDictionaryPagination(formNum);
+                loadDictionaryPage(formNum, 1);
+            });
+        });
 
         $('.loadDictResults').on('click', function (event) {
             event.preventDefault();

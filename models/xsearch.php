@@ -2,8 +2,32 @@
 
 namespace models;
 
+use PDO;
+use RuntimeException;
+
 class xsearch
 {
+    private ?PDO $database = null;
+
+    public function __construct($database = null, ...$legacyArguments)
+    {
+        $candidates = array_merge([$database], $legacyArguments);
+        foreach ($candidates as $candidate) {
+            if ($candidate instanceof PDO) {
+                $this->database = $candidate;
+                return;
+            }
+
+            if (is_object($candidate) && method_exists($candidate, 'getDatabaseHandle')) {
+                $handle = $candidate->getDatabaseHandle();
+                if ($handle instanceof PDO) {
+                    $this->database = $handle;
+                    return;
+                }
+            }
+        }
+    }
+
     public function getResults($params, $func='word') {
         $rows = [];
         $count = 0;
@@ -13,20 +37,43 @@ class xsearch
 
         $data = json_decode($response, true);
 
+        if (!is_array($data)) {
+            $error = ['error' => 'Invalid response from the corpus search service'];
+            return $func === 'xforms' ? $error : json_encode($error);
+        }
+
+        if (isset($data['error'])) {
+            return $func === 'xforms' ? ['error' => $data['error']] : json_encode(['error' => $data['error']]);
+        }
+
         if (isset($data['total'])) {
             $total = (int)$data['total'];
         }
 
         // Dictionary view
         if ($func == 'xforms') {
+            $order = dictionaryorder::normalize($params['dictionary-order'] ?? 'desc');
+            $forms = $data['form'] ?? [];
+            if (isset($forms['word-form'])) {
+                $forms = [$forms];
+            }
+            try {
+                $projection = [];
+                if ($order === 'chronological' && $forms !== []) {
+                    $database = $this->database ?? (new database())->getDatabaseHandle();
+                    if (!$database instanceof PDO) {
+                        throw new RuntimeException('Dictionary chronology could not read text metadata');
+                    }
+                    $projection = (new searchchronology($database))->projection($params['text'] ?? '');
+                }
+                $data['form'] = dictionaryorder::sort($forms, $order, $projection);
+            } catch (RuntimeException $exception) {
+                return ['error' => $exception->getMessage()];
+            }
             return $data;
         }
 
         //check for server errors
-        if ($data['error']) {
-            return json_encode(["error:" => $data['error']]);
-        }
-
         // Decode, restructure, and return
 
         //This code for new wordx without context
@@ -83,9 +130,10 @@ class xsearch
 
         if (isset($data['result']) && is_array($data['result'])) {
 
-            $count = count($data['result']);
+            $results = isset($data['result']['lg']) ? [$data['result']] : $data['result'];
+            $count = count($results);
 
-            foreach ($data['result'] as $i => $result) {
+            foreach ($results as $i => $result) {
 
                 $match = false;
 
@@ -174,13 +222,37 @@ class xsearch
             !empty($params['include-total']) &&
             $params['include-total'] === 'true';
 
+        $order = (string)($params['order'] ?? ($func === 'word' ? 'chronological' : 'native'));
+        if (!in_array($order, ['native', 'chronological'], true)) {
+            return json_encode(['error' => 'Unsupported search order']);
+        }
+
         $curlData = [
             $mode => $params['q'],
             'text' => $texts,
             'start' => $start,
             'limit' => $limit,
-            'include-total' => $includeTotal ? 'true' : 'false'
+            'include-total' => $includeTotal ? 'true' : 'false',
+            'order' => $order
         ];
+
+        if ($func === 'xforms' && dictionaryorder::normalize($params['dictionary-order'] ?? 'desc') === 'chronological') {
+            $curlData['include-texts'] = 'true';
+        }
+
+        if ($func === 'word' && $order === 'chronological') {
+            try {
+                $database = $this->database ?? (new database())->getDatabaseHandle();
+                if (!$database instanceof PDO) {
+                    throw new RuntimeException('Chronological ordering could not read text metadata');
+                }
+                $projection = (new searchchronology($database))->projection($texts);
+                $curlData['chronology'] = implode(',', $projection['chronology']);
+                $curlData['undated'] = implode(',', $projection['undated']);
+            } catch (RuntimeException $exception) {
+                return json_encode(['error' => $exception->getMessage()]);
+            }
+        }
 
         // Dictionary-view citation requests need to retain both the
         // head-form and POS restriction in addition to the surface form.
@@ -192,10 +264,25 @@ class xsearch
             $curlData['pos'] = $params['pos'];
         }
 
-        $curlParams = http_build_query($curlData);
+        $curlParams = str_replace('%2C', ',', http_build_query($curlData));
 
         $url = $baseUrl . '?' . $curlParams;
 
+        [$response, $status, $error] = $this->sendRequest($url);
+
+        if ($error !== '') {
+            return json_encode(['error' => $error]);
+        }
+
+        if ($status !== 200) {
+            return json_encode(['error' => "HTTP error $status"]);
+        }
+
+        return $response;
+    }
+
+    protected function sendRequest(string $url): array
+    {
         $ch = curl_init();
         curl_setopt($ch, CURLOPT_URL, $url);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
@@ -204,18 +291,9 @@ class xsearch
 
 
         $response = curl_exec($ch);
-
-        if (curl_errno($ch)) {
-            return json_encode(['error' => curl_error($ch)]);
-        }
-
+        $error = curl_error($ch);
         $status = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
 
-        if ($status !== 200) {
-            return json_encode(['error' => "HTTP error $status"]);
-        }
-
-        return $response;
+        return [(string)$response, (int)$status, $error];
     }
 }

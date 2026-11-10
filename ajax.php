@@ -479,7 +479,7 @@ case "editLemma":
         echo json_encode($results);
         break;
     case "xsearch":                     // the newer XML search with eXist
-        $search = new xsearch();
+        $search = new xsearch($db->getDatabaseHandle());
         $results = $search->getResults($_GET);
         echo $results;
         break;
