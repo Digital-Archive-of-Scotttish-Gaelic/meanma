@@ -269,6 +269,11 @@
 
     <?php
 
+    if ($noMatchingTexts ?? false) {
+        echo '<h5>No results</h5></div>';
+        return;
+    }
+
     if ($_GET["view"] != 'dictionary') {    //i.e. standard search view
 
         echo <<<HTML
@@ -318,8 +323,7 @@ HTML;
 
         // No results
         if (empty($searchResults) || empty($searchResults['form'])) {
-            echo '<h5>No results</h5>';
-            $this->_writeViewSwitch();
+            echo '<h5>No results</h5></div>';
             return;
         }
 
@@ -503,7 +507,7 @@ HTML;
 
             $('#loadingMessage').show();
 
-            $.getJSON(xsearchUrl, function (rawData) {
+            requestCorpusResults(xsearchUrl, function (rawData) {
 
                 if (rawData && rawData.error) {
                     $('#loadingMessage').html(
@@ -563,9 +567,7 @@ HTML;
                             (textMeta || []).map(meta => [String(meta.tid), meta])
                         );
 
-                        const slipMap = new Map(
-                            (slipMeta || []).map(meta => [String(meta.id), meta])
-                        );
+                        const slipMap = indexSearchSlips(slipMeta);
 
                         const enrichedData = rawData.rows.map((row, index) => {
 
@@ -574,21 +576,16 @@ HTML;
                             const textMetaRow =
                                 textMap.get(tid) || {};
 
-                            const slip =
-                                slipMap.get(String(row.id)) || {};
+                            const slip = slipMap.get(searchSlipKey(tid, row.id)) || {};
 
-                            const filename =
-                                row.filename ||
-                                (tid ? tid + '.xml' : '');
+                            const filename = searchResultFilename(tid, row.filename, textMetaRow.filepath);
 
-                            const title = textMetaRow.short_title
-                                ? String(textMetaRow.short_title).replace(/"/g, '&quot;')
-                                : '';
+                            const title = escapeSearchMetadata(textMetaRow.short_title || textMetaRow.title);
 
                             const matchLink =
                                 `<a target="_blank" ` +
                                 `href="?m=corpus&a=browse&id=${encodeURIComponent(tid)}&wid=${encodeURIComponent(row.id)}" ` +
-                                `data-toggle="tooltip" data-html="true" title="${title}">` +
+                                `data-toggle="tooltip" title="${title}">` +
                                 `${row.match}` +
                                 `</a>`;
 
@@ -673,11 +670,13 @@ HTML;
                         {
                             field: 'date_display',
                             title: 'Date',
+                            formatter: (value, row) => row.date_display_html ?? escapeSearchMetadata(value),
                             sortable: false
                         },
                         {
                             field: 'short_title',
                             title: 'Short Title',
+                            formatter: (value, row) => escapeSearchMetadata(value || row.title),
                             sortable: false
                         },
                         {
@@ -776,7 +775,7 @@ HTML;
         }
 
         function buildSlipHtml(slip, row, index) {
-            let url = `index.php?m=collection&a=add&filename=${row.filename}&wid=${row.id}&headword=${encodeURIComponent(row.lemma)}&pos=${row.pos}&wordform=${encodeURIComponent(row.wordform)}`;
+            let url = `index.php?m=collection&a=add&filename=${encodeURIComponent(row.filename)}&wid=${encodeURIComponent(row.id)}&headword=${encodeURIComponent(row.lemma)}&pos=${encodeURIComponent(row.pos)}&wordform=${encodeURIComponent(row.wordform)}`;
             let modalCode = "";
             let action = "add";
             let auto_id = "";
@@ -798,11 +797,11 @@ HTML;
                    data-url="${url}"
                    class="${slipStyle} ${slipClass}"
                    data-auto_id="${auto_id}"
-                   data-headword="${row.lemma}"
-                   data-wordform="${row.wordform}"
-                   data-pos="${row.pos}"
-                   data-id="${row.id}"
-                   data-filename="${row.filename}"
+                   data-headword="${escapeSearchMetadata(row.lemma)}"
+                   data-wordform="${escapeSearchMetadata(row.wordform)}"
+                   data-pos="${escapeSearchMetadata(row.pos)}"
+                   data-id="${escapeSearchMetadata(row.id)}"
+                   data-filename="${escapeSearchMetadata(row.filename)}"
                    data-uri=""
                    data-date=""
                    data-page=""
@@ -814,6 +813,38 @@ HTML;
         }
     });
 
+    function requestCorpusResults(url, success) {
+        if (url.length <= 6000) {
+            return $.getJSON(url, success);
+        }
+        return $.ajax({
+            url: 'ajax.php?action=xsearch',
+            method: 'POST',
+            data: url.slice(url.indexOf('?') + 1),
+            dataType: 'json',
+            success
+        });
+    }
+
+    function searchSlipKey(textId, wordId) {
+        const id = String(textId ?? '').replace(/^_/, '');
+        return id.includes('-') ? JSON.stringify([id, wordId]) : String(wordId);
+    }
+
+    function indexSearchSlips(slips) {
+        return new Map((slips || []).map(slip => [searchSlipKey(slip.text_id, slip.id), slip]));
+    }
+
+    function searchResultFilename(textId, resultFilename, metadataPath) {
+        return (textId.includes('-') && metadataPath) || resultFilename || (textId ? textId + '.xml' : '');
+    }
+
+    function escapeSearchMetadata(value) {
+        return String(value ?? '').replace(/[&<>"']/g, char => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        })[char]);
+    }
+
     function template(data, params) {
         const headword = params.headword;
         const pos = params.pos;
@@ -823,8 +854,8 @@ HTML;
         $.each(data, function (key, val) {
 
             const tid = val.tid ?? val['text-id'] ?? '';
-            const dateDisplay = val.date_display ?? val.date ?? '';
-            const shortTitle = val.short_title ?? val.title ?? '';
+            const dateDisplay = val.date_display_html ?? escapeSearchMetadata(val.date_display ?? val.date);
+            const shortTitle = escapeSearchMetadata(val.short_title || val.title);
 
             const pre = val.pre?.output ?? val.pre ?? '';
             const match = val.word ?? val.match ?? '';
@@ -832,11 +863,14 @@ HTML;
 
             const filename = val.filename ?? (tid ? `${tid}.xml` : '');
 
-            let title = 'Headword: ' + headword + '<br>';
-            title += 'POS: ' + pos + '<br>';
-            title += 'Date: ' + dateDisplay + '<br>';
-            title += 'Title: ' + shortTitle + '<br>';
-            title += filename + '<br>' + val.id;
+            const title = [
+                'Headword: ' + escapeSearchMetadata(headword),
+                'POS: ' + escapeSearchMetadata(pos),
+                'Date: ' + dateDisplay,
+                'Title: ' + shortTitle,
+                escapeSearchMetadata(filename),
+                escapeSearchMetadata(val.id)
+            ].join('<br>');
 
             let slipClass = 'editSlipLink';
             let slipLinkText = 'add';
@@ -847,7 +881,8 @@ HTML;
                 '&filename=' + encodeURIComponent(filename) +
                 '&wid=' + encodeURIComponent(val.id) +
                 '&headword=' + encodeURIComponent(headword) +
-                '&pos=' + encodeURIComponent(pos);
+                '&pos=' + encodeURIComponent(pos) +
+                '&wordform=' + encodeURIComponent(val.wordform ?? match);
 
             if (val.auto_id) {
                 slipLinkText = 'view';
@@ -858,7 +893,7 @@ HTML;
 
             html += '<tr>';
 
-            html += '<td>' + tid + '</td>';
+            html += '<td>' + $('<div>').text(tid).html() + '</td>';
 
             html += '<td>' + dateDisplay + '</td>';
 
@@ -871,9 +906,8 @@ HTML;
                 '<a target="_blank" ' +
                 'href="?m=corpus&a=browse&id=' + encodeURIComponent(tid) +
                 '&wid=' + encodeURIComponent(val.id) + '"' +
-                ' data-toggle="tooltip"' +
-                ' data-html="true"' +
-                ' title="' + title + '">' +
+                ' data-toggle="tooltip" data-html="true"' +
+                ' title="' + escapeSearchMetadata(title) + '">' +
                 match +
                 '</a>' +
                 '</td>';
@@ -883,6 +917,7 @@ HTML;
             html +=
                 '<td><small>' +
                 '<a href="' + slipUrl + '"' +
+                ' data-url="' + slipUrl + '"' +
                 ' target="_blank"' +
                 ' class="' + slipClass + ' ' + createSlipStyle + '"' +
                 ' data-uri="' + (val.uri ?? '') + '"';
@@ -892,11 +927,12 @@ HTML;
             }
 
             html +=
-                ' data-headword="' + headword + '"' +
-                ' data-pos="' + pos + '"' +
-                ' data-id="' + val.id + '"' +
-                ' data-xml="' + filename + '"' +
-                ' data-date="' + dateDisplay + '"' +
+                ' data-headword="' + escapeSearchMetadata(headword) + '"' +
+                ' data-pos="' + escapeSearchMetadata(pos) + '"' +
+                ' data-id="' + escapeSearchMetadata(val.id) + '"' +
+                ' data-xml="' + escapeSearchMetadata(filename) + '"' +
+                ' data-filename="' + escapeSearchMetadata(filename) + '"' +
+                ' data-date="' + escapeSearchMetadata(dateDisplay) + '"' +
                 ' data-title="' + shortTitle + '"' +
                 ' data-page="' + (val.page ?? '') + '"' +
                 ' data-auto_id="' + (val.auto_id ?? '') + '"' +
@@ -913,7 +949,7 @@ HTML;
     $(function () {
         const dictionaryStates = {};
         const dictionaryTextFilter = "<?= addslashes($params['text'] ?? '') ?>";
-        const dictionaryOccurrenceOrder = <?= json_encode(($params['order'] ?? 'chronological') === 'native' ? 'native' : 'chronological') ?>;
+        const dictionaryOccurrenceOrder = "chronological";
 
         function updateDictionarySummary(formNum, pageNumber, resultCount) {
             const state = dictionaryStates[formNum];
@@ -955,7 +991,7 @@ HTML;
                 '&limit=' + state.pageSize +
                 '&include-total=false';
 
-            $.getJSON(url, function (rawData) {
+            requestCorpusResults(url, function (rawData) {
                 if (state.requestVersion !== requestVersion) return;
                 if (rawData && rawData.error) {
                     $('#loadingImage-' + formNum).hide();
@@ -1008,15 +1044,16 @@ HTML;
                             (textMeta || []).map(meta => [String(meta.tid), meta])
                         );
 
-                        const slipMap = new Map(
-                            (slipMeta || []).map(meta => [String(meta.id), meta])
-                        );
+                        const slipMap = indexSearchSlips(slipMeta);
 
-                        const enrichedData = normalisedRows.map(row => ({
-                            ...row,
-                            ...(textMap.get(String(row.tid)) || {}),
-                            ...(slipMap.get(String(row.id)) || {})
-                        }));
+                        const enrichedData = normalisedRows.map(row => {
+                            const text = textMap.get(row.tid) || {};
+                            const slip = slipMap.get(searchSlipKey(row.tid, row.id)) || {};
+                            return {
+                                ...row, ...text, ...slip,
+                                filename: slip.filename || searchResultFilename(row.tid, row.filename, text.filepath)
+                            };
+                        });
 
                         table.html(template(enrichedData, {
                             headword: state.headForm,

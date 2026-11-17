@@ -45,6 +45,7 @@ HTML;
 
 $logoutCsrf = models\security::csrfToken('logout');
 $applicationCsrf = models\security::escape(models\security::csrfToken('application'));
+$mainScriptVersion = filemtime(__DIR__ . '/../js/main.js');
 $ajaxMutationActions = json_encode(
 	models\security::ajaxMutationActions(),
 	JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT
@@ -83,7 +84,7 @@ echo <<<HTML
 	<script src="https://cdn.jsdelivr.net/npm/js-cookie@2.2.1/src/js.cookie.min.js"></script>
 	<script src="https://cdn.jsdelivr.net/npm/zoomio@2.0.2/zoomio.min.js"></script>
 	<script>window.MEANMA_MUTATION_ACTIONS = {$ajaxMutationActions};</script>
-	<script type="text/javascript" src="js/main.js"></script>
+	<script type="text/javascript" src="js/main.js?v={$mainScriptVersion}"></script>
 	<script>
 		$(function () {
 		  $('.selectpicker').change(function () {

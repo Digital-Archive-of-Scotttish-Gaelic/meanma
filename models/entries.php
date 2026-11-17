@@ -81,6 +81,7 @@ SQL;
 	 * @param $id : the entry ID
 	 */
   public static function deleteEntry($id, $db) {
+      $db->exec('DELETE FROM subsense WHERE entry_id = ?', [$id]);
 		// delete senses for this entry
 	  $sql = <<<SQL
 			DELETE FROM sense WHERE entry_id = :id
@@ -98,30 +99,8 @@ SQL;
    * @param array $ids : the entry IDs to be deleted
    * @param database $db : database object
    */
-  public static function deleteEntries($ids, $db) {
-		foreach ($ids as $id) {
-			$slipIds = self::getSlipIdsForEntry($id, $db);
-			collection::deleteSlips($slipIds, $db);
-			self::deleteEntry($id);
-		}
-		return $slipIds;
-  }
-
-	/**
-	 * @param $id : entry ID
-	 * @param database $db : database object
-	 * @return array : slip IDs
-	 */
-  public static function getSlipIdsForEntry($id, $db) {
-  	$slipIds = array();
-		$sql = <<<SQL
-			SELECT auto_id FROM slips WHERE entry_id = :eid
-SQL;
-		$result = $db->fetch($sql, array(":eid" => $id));
-		foreach ($result as $row) {
-			$slipIds[] = $row["auto_id"];
-		}
-  	return $slipIds;
+  public static function deleteEntries($ids, $db): array {
+    return (new citationmutation($db))->deleteBatch($ids, true);
   }
 
   /**

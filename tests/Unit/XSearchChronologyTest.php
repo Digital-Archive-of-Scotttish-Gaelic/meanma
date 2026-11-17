@@ -209,15 +209,134 @@ final class XSearchChronologyTest extends TestCase
         }
     }
 
+    public function testExactChildUsesExistingElementalProtocolAcrossPages(): void
+    {
+        // There is deliberately no MySQL connection for this child request.
+        $search = $this->capturingSearch();
+        $search->response = '{"total":4,"result":{"lg":{"w":[{"wid":"_268-2_d9","match":"true","#text":"facal"},{"wid":"_268_d10","#text":"eile"}]}}}';
+
+        foreach (['chronological', 'native'] as $order) {
+            $result = json_decode($search->getResults([
+                'q' => 'facal', 'mode' => 'head-form', 'text' => '_268-2', 'order' => $order,
+                'start' => 4, 'limit' => 1, 'include-total' => 'true',
+            ]), true);
+            parse_str((string)parse_url($search->requestedUrl, PHP_URL_QUERY), $query);
+            self::assertSame('_268-2', $query['text']);
+            self::assertSame('native', $query['order']);
+            self::assertSame('4', $query['start']);
+            self::assertSame('1', $query['limit']);
+            self::assertArrayNotHasKey('chronology', $query);
+            self::assertSame('268-2', $result['rows'][0]['textid']);
+            self::assertSame('_268-2_d9', $result['rows'][0]['id']);
+            self::assertSame(4, $result['total']);
+        }
+    }
+
+    public function testMixedChronologicalRequestFailsBeforeElementalTransport(): void
+    {
+        $search = $this->capturingSearch(new PDO('sqlite::memory:'));
+        $result = json_decode($search->getResults([
+            'q' => 'facal', 'mode' => 'head-form', 'text' => '_268,_268-2',
+        ]), true);
+        self::assertStringContainsString('until the text ID migration', $result['error']);
+        self::assertSame('', $search->requestedUrl);
+    }
+
+    public function testMetadataSourceOnlyUsesMatchedWord(): void
+    {
+        $search = $this->capturingSearch();
+        $search->response = '{"result":{"lg":{"w":[{"wid":"_9_d1","match":"true","#text":"facal"},{"wid":"_10_d1","#text":"eile"}]}}}';
+        $result = json_decode($search->getResults(['q' => 'facal', 'mode' => 'head-form', 'order' => 'native']), true);
+        self::assertSame('9', $result['rows'][0]['textid']);
+    }
+
+    public function testExplicitSourceOverridesTheLegacyWidPrefixOnASingletonPage(): void
+    {
+        $search = $this->capturingSearch();
+        $search->response = '{"total":3,"result":{"text-ref":"_192-11a","lg":{"w":{"wid":"_192_d40","match":"true","#text":"facal"}}}}';
+        $result = json_decode($search->getResults(['q' => 'facal', 'mode' => 'head-form', 'order' => 'native']), true);
+        self::assertSame(3, $result['total']);
+        self::assertSame(1, $result['count']);
+        self::assertSame('192-11a', $result['rows'][0]['textid']);
+        self::assertSame('_192_d40', $result['rows'][0]['id']);
+    }
+
+    public function testPairedContractSendsTheChildrenAndTheirOwnDates(): void
+    {
+        $prior = getenv('MEANMA_EXACT_TEXT_SEARCH');
+        putenv('MEANMA_EXACT_TEXT_SEARCH=1');
+        try {
+            $db = new PDO('sqlite::memory:');
+            $db->exec('CREATE TABLE text (id TEXT PRIMARY KEY, date NUMERIC NULL)');
+            $db->exec("INSERT INTO text VALUES ('268',1800),('268-1',1799.5),('268-2',NULL),('268-10',1800)");
+            $search = $this->capturingSearch($db);
+            $search->response = '{"total":4,"result":{"text-ref":"_268-2","lg":{"w":{"wid":"_268_d4","match":"true","#text":"facal"}}}}';
+            $result = json_decode($search->getResults([
+                'q' => 'facal', 'mode' => 'head-form', 'text' => '_268,_268-1,_268-2,_268-10',
+                'start' => 4, 'limit' => 1, 'include-total' => 'true',
+            ]), true);
+            parse_str((string)parse_url($search->requestedUrl, PHP_URL_QUERY), $query);
+            self::assertSame('_268,_268-1,_268-2,_268-10', $query['text']);
+            self::assertSame('_268-1,_268,_268-10,_268-2', $query['chronology']);
+            self::assertSame('_268-2', $query['undated']);
+            self::assertSame('chronological', $query['order']);
+            self::assertSame('4', $query['start']);
+            self::assertSame('268-2', $result['rows'][0]['textid']);
+            self::assertSame(4, $result['total']);
+            self::assertNull($search->requestedBody);
+        } finally {
+            putenv($prior === false ? 'MEANMA_EXACT_TEXT_SEARCH' : 'MEANMA_EXACT_TEXT_SEARCH=' . $prior);
+        }
+    }
+
+    public function testOversizedRequestsUseTheSameParametersInAnXmlBody(): void
+    {
+        $prior = getenv('MEANMA_EXACT_TEXT_SEARCH');
+        putenv('MEANMA_EXACT_TEXT_SEARCH=1');
+        try {
+            $search = $this->capturingSearch();
+            $ids = array_map(static fn(int $id): string => '_268-' . $id, range(1, 1000));
+            foreach (['word', 'xforms'] as $endpoint) {
+                $search->getResults([
+                    'q' => 'a&b', 'mode' => 'head-form', 'text' => implode(',', $ids), 'order' => 'native',
+                ], $endpoint);
+                self::assertStringEndsWith('/' . $endpoint, $search->requestedUrl);
+                $body = simplexml_load_string($search->requestedBody);
+                self::assertSame(implode(',', $ids), (string)$body['text']);
+                self::assertSame('a&b', (string)$body['head-form']);
+                self::assertSame('native', (string)$body['order']);
+            }
+        } finally {
+            putenv($prior === false ? 'MEANMA_EXACT_TEXT_SEARCH' : 'MEANMA_EXACT_TEXT_SEARCH=' . $prior);
+        }
+    }
+
+    public function testLegacyTransportKeepsTheExistingGetContract(): void
+    {
+        $prior = getenv('MEANMA_EXACT_TEXT_SEARCH');
+        putenv('MEANMA_EXACT_TEXT_SEARCH');
+        try {
+            $search = $this->capturingSearch();
+            $ids = array_map(static fn(int $id): string => '_' . $id, range(1000, 2050));
+            $search->getResults(['q' => 'facal', 'mode' => 'head-form', 'text' => implode(',', $ids), 'order' => 'native']);
+            self::assertGreaterThan(6000, strlen($search->requestedUrl));
+            self::assertNull($search->requestedBody);
+        } finally {
+            putenv($prior === false ? 'MEANMA_EXACT_TEXT_SEARCH' : 'MEANMA_EXACT_TEXT_SEARCH=' . $prior);
+        }
+    }
+
     private function capturingSearch(?PDO $database = null): xsearch
     {
         return new class($database) extends xsearch {
             public string $requestedUrl = '';
+            public ?string $requestedBody = null;
             public string $response = '{"result":[]}';
 
-            protected function sendRequest(string $url): array
+            protected function sendRequest(string $url, ?string $body = null): array
             {
                 $this->requestedUrl = $url;
+                $this->requestedBody = $body;
 
                 return [$this->response, 200, ''];
             }

@@ -17,6 +17,7 @@ final class dictionaryorder
     {
         $forms = array_values($forms);
         $undated = array_fill_keys($projection['undated'] ?? [], true);
+        $known = array_fill_keys($projection['chronology'] ?? [], true);
         $datedRanks = [];
         foreach ($projection['chronology'] ?? [] as $position => $textId) {
             if (!isset($undated[$textId])) {
@@ -26,16 +27,23 @@ final class dictionaryorder
 
         $entries = [];
         foreach ($forms as $position => $form) {
-            $key = [1, PHP_INT_MAX];
+            $key = [2, null];
             if ($order === 'chronological') {
                 if (!array_key_exists('text-ids', $form)) {
                     throw new RuntimeException('Dictionary chronology requires the updated Elemental text summaries');
                 }
-                foreach (searchchronology::databaseIdsFromTextFilter((string)$form['text-ids']) as $textId) {
-                    $candidate = isset($datedRanks['_' . $textId])
-                        ? [0, $datedRanks['_' . $textId]]
+                foreach (textidentifier::filterIds((string)$form['text-ids']) as $textId) {
+                    $dateRef = '_' . $textId;
+                    if (!isset($known[$dateRef])) {
+                        $parent = textidentifier::legacyChronologyParent($textId);
+                        if ($parent !== null && isset($known['_' . $parent])) {
+                            $dateRef = '_' . $parent;
+                        }
+                    }
+                    $candidate = isset($datedRanks[$dateRef])
+                        ? [0, $datedRanks[$dateRef], $textId]
                         : [1, $textId];
-                    if ($candidate < $key) {
+                    if (self::compareChronology($candidate, $key) < 0) {
                         $key = $candidate;
                     }
                 }
@@ -45,7 +53,7 @@ final class dictionaryorder
 
         usort($entries, static function (array $left, array $right) use ($order): int {
             if ($order === 'chronological') {
-                $comparison = $left['key'] <=> $right['key'];
+                $comparison = self::compareChronology($left['key'], $right['key']);
             } else {
                 $comparison = (int)($left['form']['count'] ?? 0) <=> (int)($right['form']['count'] ?? 0);
                 if ($order !== 'asc') {
@@ -57,5 +65,20 @@ final class dictionaryorder
         });
 
         return array_column($entries, 'form');
+    }
+
+    private static function compareChronology(array $left, array $right): int
+    {
+        $group = $left[0] <=> $right[0];
+        if ($group !== 0) {
+            return $group;
+        }
+        if ($left[0] === 1) {
+            return textidentifier::compare($left[1], $right[1]);
+        }
+        if ($left[0] === 0) {
+            return $left[1] <=> $right[1] ?: textidentifier::compare($left[2], $right[2]);
+        }
+        return 0;
     }
 }

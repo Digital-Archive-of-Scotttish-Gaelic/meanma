@@ -62,6 +62,7 @@ SQL;
 	    $sql .= <<<SQL
             JOIN entry e ON e.id = s.entry_id
 						JOIN text t ON t.id = s.text_id
+                            AND (s.text_id NOT LIKE '%-%' OR CAST(t.id AS CHAR) = s.text_id)
             LEFT JOIN user u ON u.email = s.ownedBy
             {$whereClause}
             ORDER BY {$sort} {$order}
@@ -250,17 +251,17 @@ HTML;
 
   public static function slipExists($groupId, $filename, $id, $db) {
 	  $sql = <<<SQL
-      SELECT auto_id FROM slips s
+      SELECT auto_id, s.filename, s.id FROM slips s
         JOIN entry e ON s.entry_id = e.id
         WHERE e.group_id = :groupId AND s.filename = :filename AND s.id = :id
 SQL;
 	  $results =$db->fetch($sql, array(":groupId"=>$groupId, ":filename"=>$filename, ":id"=>$id));
-	  $row = $results[0];
-	  if ($row["auto_id"]) {
-		  return $row["auto_id"];
-	  } else {
-	    return false;
+	  foreach ($results as $row) {
+		  if ($row['filename'] === $filename && $row['id'] === $id) {
+			  return $row['auto_id'];
+		  }
 	  }
+	  return false;
   }
 
 	/**
@@ -284,11 +285,13 @@ SQL;
                       FROM slips s
                       JOIN entry e ON e.id = s.entry_id
                       
-                      JOIN text t ON s.filename = t.filepath
-                      WHERE group_id = {$_SESSION["groupId"]} AND s.auto_id = :slipId
+                      JOIN text t ON (s.text_id LIKE '%-%' AND t.id = s.text_id AND CAST(t.id AS CHAR) = s.text_id)
+                          OR (s.text_id NOT LIKE '%-%' AND s.filename = t.filepath)
+                      WHERE group_id = :groupId AND s.auto_id = :slipId AND s.filename <> ''
 SQL;
 
-		$slipInfo = $db->fetch($sql, array(":slipId" => $slipId));
+		$params = [':slipId' => $slipId, ':groupId' => $_SESSION['groupId']];
+		$slipInfo = $db->fetch($sql, $params);
 		//check if slip info is populated. if it is this is a corpus slip, if not then it's a paper slip
 		if ($slipInfo) {
 			return $slipInfo;         //corpus slip
@@ -297,10 +300,11 @@ SQL;
 			SELECT auto_id, starred, t.id AS tid, entry_id, e.headword AS headword, 
 					date_display as date_display, t.date_publication AS date_publication, date AS date_internal, t.reference AS 
 					referenceTemplate
-				FROM slips s JOIN entry e ON e.id = s.entry_id JOIN text t ON s.text_id = t.id
-				WHERE group_id = {$_SESSION["groupId"]} AND s.auto_id = :slipId
+				FROM slips s JOIN entry e ON e.id = s.entry_id
+				JOIN text t ON s.text_id = t.id AND s.text_id = CAST(t.id AS CHAR)
+				WHERE group_id = :groupId AND s.auto_id = :slipId
 SQL;
-		$slipInfo = $db->fetch($sql, array(":slipId" => $slipId));  //paper slip
+		$slipInfo = $db->fetch($sql, $params);
 		return $slipInfo;
 	}
 
@@ -319,24 +323,20 @@ SQL;
 	 * @param $db the current models\database object
 	 * @return corpus_slip object or paper_slip object
 	 */
-	public static function getSlipBySlipId($slipId, $db) {
+	public static function getSlipBySlipId($slipId, $db, $pos = null) {
 		$sql = <<<SQL
-      SELECT s.filename AS filename, s.id AS wid
-        FROM slips s
-        WHERE auto_id = :slipId
+      SELECT s.filename, s.id AS wid, s.entry_id, s.wordform
+        FROM slips s JOIN entry e ON e.id = s.entry_id
+        WHERE s.auto_id = :slipId AND e.group_id = :groupId
 SQL;
-		$result = $db->fetch($sql, array(":slipId" => $slipId));
-		if ($result) {
-			$row = $result[0];
-			return new corpus_slip($row["filename"], $row["wid"], $slipId, $row["pos"], $db);
-		} else {
-			$sql = <<<SQL
-				SELECT entry_id, wordform FROM slips WHERE auto_id = :slipId
-SQL;
-			$result = $db->fetch($sql, array(":slipId" => $slipId));
-			$row = $result[0];
-			return new paper_slip($slipId, $row["entry_id"], $row["wordform"], $db);
+		$result = $db->fetch($sql, [':slipId' => $slipId, ':groupId' => $_SESSION['groupId']]);
+		if (!$result) {
+			throw new \RuntimeException('Slip not found in this workspace.', 404);
 		}
+		$row = $result[0];
+		return $row['filename'] !== ''
+			? new corpus_slip($row['filename'], $row['wid'], $slipId, $pos, $db)
+			: new paper_slip($slipId, $row['entry_id'], $row['wordform'], $db);
 	}
 
 	/**
@@ -378,32 +378,9 @@ SQL;
 	}
 
 
-	public static function deleteSlips($slipIds, $db) {
-		foreach ($slipIds as $slipId) {
-			$entryId = self::getEntryIdBySlipId($slipId, $db);
-							// delete morpho info for this slip
-			$sql = <<<SQL
-    		DELETE FROM slipMorph WHERE slip_id = :slipId
-SQL;
-			$db->exec($sql, array(":slipId" => $slipId));
-							// delete sense categories for this slip
-			pilecategories::deletePilesForSlip($slipId);
-							// delete citations for this slip
-			$citationIds = self::getCitationIdsForSlip($slipId, $db);
-			foreach ($citationIds as $cid) {
-				citation::delete($cid, $db);
-			}
-							// delete the slip itself
-			$sql = <<<SQL
-    		DELETE FROM slips WHERE auto_id = :slipId
-SQL;
-			$db->exec($sql, array(":slipId" => $slipId));
-							// check the entry for this slip and delete if now empty
-			if (entries::isEntryEmpty($entryId, $db)) {
-				entries::deleteEntry($entryId, $db);
-			}
-		}
-	}
+    public static function deleteSlips($slipIds, $db): array {
+        return (new citationmutation($db))->deleteBatch($slipIds);
+    }
 
 	/**
 	 * Used via AJAX to add a text ID to a new paper slip
@@ -412,10 +389,22 @@ SQL;
 	 * @param $db
 	 */
 	public static function addTextIdToSlip($slipId, $textId, $db) {
-		$sql = <<<SQL
-			UPDATE slips s SET s.text_id = :textId WHERE s.auto_id = :slipId
-SQL;
-		$db->exec($sql, array(":slipId" => $slipId, ":textId" => $textId));
+		if ((!is_string($slipId) && !is_int($slipId)) || !preg_match('/\A[1-9][0-9]{0,9}\z/', (string)$slipId)) {
+			throw new \InvalidArgumentException('Invalid slip identifier.');
+		}
+		try {
+			$db->transaction(function () use ($slipId, $textId, $db) {
+				$textId = textidentifier::forMetadata($textId, $db->getDatabaseHandle());
+				$stored = slip::lockEditableRow($slipId, $db);
+				if ($stored['filename'] !== '') {
+					throw new \RuntimeException('Paper slip not found in this workspace.', 404);
+				}
+				$textId = textidentifier::existingMetadataId($textId, $db, true);
+				$db->exec('UPDATE slips SET text_id = ? WHERE auto_id = ?', [$textId, $slipId]);
+			});
+		} catch (\PDOException $error) {
+			throw new \RuntimeException('The slip text assignment could not be saved.', 500, $error);
+		}
 	}
 
 	/**
@@ -504,8 +493,7 @@ HTML;
   /**
    * Updates user and date columns
    */
-  public static function touchSlip($slipId) {
-    $db = new database();
+  public static function touchSlip($slipId, database $db) {
     $sql = <<<SQL
     	UPDATE slips SET updatedBy = :user WHERE auto_id = :slipId
 SQL;
@@ -550,7 +538,7 @@ HTML;
 	  $slipUrl = "#";
 	  $slipClass = "slipLink2";
 	  $modalCode = "";
-      $lemma = $data["lemma"] ?? $data["headword"]; // in case of legacy issue with "lemma" vs "headword"
+	  $lemma = $data['lemma'] ?? $data['headword'] ?? '';
 	  $slipId = self::slipExists($_SESSION["groupId"], $data["filename"], $data["id"], $db);  //check if there is a slip for this group
 	  if ($slipId) {
 		  $slipLinkText = "view";
@@ -558,24 +546,36 @@ HTML;
 		  $modalCode = 'data-toggle="modal" data-target="#slipModal"';
 		  $dataUrl = "";
 	  } else {    //there is no slip so show link for adding one
-		  $dataUrl = "index.php?m=collection&a=add&filename=" . $data["filename"] . "&wid=".$data["id"];
-		  $dataUrl .= "&headword=" . $lemma . "&pos=" . $data["pos"] . "&wordform=" . $data["wordform"];
+		  $dataUrl = 'index.php?' . http_build_query([
+			  'm' => 'collection', 'a' => 'add', 'filename' => $data['filename'], 'wid' => $data['id'],
+			  'headword' => $lemma, 'pos' => $data['pos'] ?? '', 'wordform' => $data['wordform'] ?? '',
+		  ], '', '&', PHP_QUERY_RFC3986);
 		  $slipLinkText = "add";
 		  $createSlipStyle = "createSlipLink";
 		  $slipClass = "editSlipLink";
 	  }
+	  $dataUrl = security::escape($dataUrl);
+	  $lemma = security::escape($lemma);
+	  $wordform = security::escape($data['wordform'] ?? '');
+	  $pos = security::escape($data['pos'] ?? '');
+	  $wid = security::escape($data['id']);
+	  $filename = security::escape($data['filename']);
+	  $uri = security::escape($data['context']['uri'] ?? '');
+	  $date = security::escape($data['date_internal'] ?? '');
+	  $page = security::escape($data['page'] ?? '');
+	  $index = security::escape($index);
 	  $html = <<<HTML
         <a href="{$slipUrl}" data-url="{$dataUrl}" class="{$slipClass} {$createSlipStyle}"
             {$modalCode}
             data-auto_id="{$slipId}"
             data-headword="{$lemma}"
-            data-wordform="{$data["wordform"]}"
-            data-pos="{$data["pos"]}"
-            data-id="{$data["id"]}"
-            data-filename="{$data["filename"]}"
-            data-uri="{$data["context"]["uri"]}"
-            data-date="{$data["date_internal"]}"
-            data-page="{$data["page"]}"
+            data-wordform="{$wordform}"
+            data-pos="{$pos}"
+            data-id="{$wid}"
+            data-filename="{$filename}"
+            data-uri="{$uri}"
+            data-date="{$date}"
+            data-page="{$page}"
             data-resultindex="{$index}">
             {$slipLinkText}
         </a>

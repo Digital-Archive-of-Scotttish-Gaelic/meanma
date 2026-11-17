@@ -188,15 +188,13 @@ class corpus_search
 			default:
 				$orderBy = "date_internal ASC, page ASC";
 		}
-		//if this is a query within a text then add a JOIN for text
-		$textJoinSql = ($params["id"])
-			? " JOIN text t ON t.filepath = l.filename "
-			: "";
-		//text restrictions
-		if ($params["id"]) {    //restrict to this text
-			$textJoinSql .= <<<SQL
-				  AND (t.id = '{$params["id"]}' OR t.id LIKE '{$params["id"]}-%')
-SQL;
+		$textId = $params['id'] ?? '0';
+		$pdoParams = [];
+		$textJoinSql = $this->_fullsearch ? '' : ' JOIN text t ON t.filepath = l.filename ';
+		if ($textId !== '0' && $textId !== 0) {
+			$textId = textidentifier::requireNumericMetadataId($textId);
+			$textJoinSql = ' JOIN text t ON t.filepath = l.filename AND (t.id = :textId OR t.partOf = :parentId) ';
+			$pdoParams = [':textId' => $textId, ':parentId' => $textId];
 		}
 		//district restrictions
 		$writerJoinSql = "";
@@ -246,7 +244,7 @@ SQL;
 						FROM lemmas AS l
             LEFT JOIN slips s ON l.filename = s.filename AND l.id = s.id
         		LEFT JOIN entry e ON e.id = s.entry_id
-            JOIN text t ON t.filepath = l.filename {$textJoinSql}
+            {$textJoinSql}
             {$writerJoinSql}
     		WHERE {$mssRestrict} AND {$whereClause}
 SQL;
@@ -262,9 +260,11 @@ SQL;
 SQL;
 		}
 		$query["search"] = $searchPrefix . $query["search"] . $searchSuffix;  //word boundary
-		$pdoParams = array(":term" => $query["search"]);    //params required to pass for the PDO DB query
-		if ($params["selectedDates"]) {       //restrict by date
-			$query["sql"] .= $this->_getDateWhereClause();
+		$pdoParams[':term'] = $query['search'];
+		$dates = corpussearchscope::parseDateRange($params['selectedDates'] ?? null);
+		if ($dates !== null) {
+			$query['sql'] .= ' AND date_of_lang >= :startDate AND date_of_lang <= :endDate ';
+			[$pdoParams[':startDate'], $pdoParams[':endDate']] = $dates;
 		}
 		if ($params["level"]) {   //restrict by level ("importance")
 			$query["sql"] .= $this->_getLevelWhereClause();
@@ -310,12 +310,6 @@ SQL;
 		$hits = $this->_db->fetch("SELECT FOUND_ROWS() as hits;");
 		$this->_hits = $hits[0]["hits"];
 		return $results;
-	}
-
-	private function _getDateWhereClause() {
-		$dates = explode('-', $this->_params["selectedDates"]);
-		$whereClause = " AND date_of_lang >= {$dates[0]} AND date_of_lang <= {$dates[1]} ";
-		return $whereClause;
 	}
 
 	private function _getLevelWhereClause() {

@@ -28,7 +28,7 @@ class manuscript
 	}
 
 	public function loadXml() {
-		$this->_xml = simplexml_load_file(INPUT_FILEPATH . $this->getFilename());
+		$this->_xml = (new xmlfilehandler($this->getFilename(), xmlOptions: 0))->getXml();
 		$this->_xml->registerXPathNamespace('tei','https://dasg.ac.uk/corpus/');
 	}
 

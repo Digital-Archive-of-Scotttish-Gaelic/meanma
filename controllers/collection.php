@@ -29,14 +29,35 @@ class collection
 			    echo 'A slip identifier is required';
 			    break;
 		    }
-		    $slip = ($_GET["filename"])
-		      ? new models\corpus_slip($_GET["filename"], $_GET["wid"], $id, $_GET["pos"], $this->_db)
-			    : new models\paper_slip($id, $_GET["entryId"], $_GET["wordform"], $this->_db);
+		    try {
+			    $slip = models\collection::getSlipBySlipId($id, $this->_db, $_GET['pos'] ?? null);
+		    } catch (\InvalidArgumentException | \RuntimeException $exception) {
+			    $status = $exception instanceof \InvalidArgumentException ? 400 : $exception->getCode();
+			    if (!in_array($status, [400, 404, 409], true)) {
+				    throw $exception;
+			    }
+			    http_response_code($status);
+			    echo models\security::escape($exception->getMessage());
+			    break;
+		    }
 		    $view = new views\slip($slip);
 		    $view->show("edit");
 	    	break;
 	    case "add":
-	    	$slip = new models\corpus_slip($_GET["filename"], $_GET["wid"], null, $_GET["pos"], $this->_db, $_GET["wordform"], $_GET["headword"]);
+			try {
+				$slip = new models\corpus_slip(
+					$_GET['filename'] ?? null, $_GET['wid'] ?? null, null, $_GET['pos'] ?? null,
+					$this->_db, $_GET['wordform'] ?? null, $_GET['headword'] ?? null
+				);
+			} catch (\InvalidArgumentException | \RuntimeException $exception) {
+				$status = $exception instanceof \InvalidArgumentException ? 400 : $exception->getCode();
+				if (!in_array($status, [400, 404, 409, 500], true)) {
+					throw $exception;
+				}
+				http_response_code($status);
+				echo models\security::escape($exception->getMessage());
+				break;
+			}
 	    	$view = new views\slip($slip);
 	    	$view->show("edit");
 	    	break;

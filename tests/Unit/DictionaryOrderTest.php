@@ -19,7 +19,7 @@ final class DictionaryOrderTest extends TestCase
     {
         $database = new PDO('sqlite::memory:');
         $database->exec('CREATE TABLE text (id INTEGER PRIMARY KEY, date NUMERIC NULL)');
-        $database->exec('INSERT INTO text (id, date) VALUES (1, 1870.5), (2, 1870.0), (3, 1870.5), (4, NULL), (5, NULL)');
+        $database->exec('INSERT INTO text (id, date) VALUES (1, 1870.5), (2, 1870.0), (3, 1870.5), (4, NULL), (5, NULL), (192, 1800.0)');
         $this->projection = (new searchchronology($database))->projection();
         $this->forms = [
             ['word-form' => 'a', 'pos' => 'noun', 'count' => 7, 'text-ids' => '_3,_5'],
@@ -64,7 +64,7 @@ final class DictionaryOrderTest extends TestCase
     {
         $forms = [
             ['word-form' => 'missing', 'text-ids' => '_375'],
-            ['word-form' => 'split', 'text-ids' => '_2-11a,_5'],
+            ['word-form' => 'split', 'text-ids' => '_192-11a,_5'],
             ['word-form' => 'undated', 'text-ids' => '_4'],
         ];
 
@@ -77,6 +77,20 @@ final class DictionaryOrderTest extends TestCase
     {
         $this->expectException(RuntimeException::class);
         dictionaryorder::sort([['word-form' => 'missing']], 'chronological', $this->projection);
+    }
+
+    public function testMixedUndatedAttestationsUseNaturalOrderAndKeepTheirOwnIdentity(): void
+    {
+        $forms = [
+            ['word-form' => 'tenth', 'text-ids' => '_268-10'],
+            ['word-form' => 'second', 'text-ids' => '_268-2'],
+            ['word-form' => 'first', 'text-ids' => '_268-1'],
+            ['word-form' => 'parent', 'text-ids' => '_268'],
+        ];
+        $projection = ['chronology' => ['_268', '_268-2'], 'undated' => ['_268-2']];
+        self::assertSame(['parent', 'first', 'second', 'tenth'], array_column(
+            dictionaryorder::sort($forms, 'chronological', $projection), 'word-form'
+        ));
     }
 
     public function testEmptyAndEntirelyUndatedEntriesRemainPresent(): void
@@ -104,13 +118,13 @@ final class DictionaryOrderTest extends TestCase
         self::assertSame(4, substr_count($view, 'if (state.requestVersion !== requestVersion) return;'));
     }
 
-    public function testOccurrenceOrderingFollowsSelectedOrderIndependentlyOfLexicalGrouping(): void
+    public function testOccurrenceOrderingIsChronologicalIndependentlyOfLexicalGrouping(): void
     {
         $view = file_get_contents(__DIR__ . '/../../views/xsearch-results.php');
         $start = strpos($view, 'const dictionaryStates = {}');
         $occurrences = substr($view, $start);
 
-        self::assertStringContainsString("json_encode((\$params['order'] ?? 'chronological') === 'native' ? 'native' : 'chronological')", $occurrences);
+        self::assertStringContainsString('const dictionaryOccurrenceOrder = "chronological";', $view);
         self::assertStringContainsString("'&order=' + encodeURIComponent(dictionaryOccurrenceOrder)", $occurrences);
         self::assertStringNotContainsString("\$_GET['dictionary-order']", $occurrences);
         self::assertStringContainsString("'&head-form=' + encodeURIComponent(state.headForm)", $occurrences);

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-require __DIR__ . '/../../includes/passwords.php';
+require __DIR__ . '/fixture.php';
 
 $module = file_get_contents(__DIR__ . '/../../elemental/meanma.xqm');
 $main = str_replace('module namespace ma =', 'declare namespace ma =', $module);
@@ -15,7 +15,7 @@ declare variable $fixture := document {
     <text ref="_2"><p><w wid="_2_d1" lemma="facal" pos="n">a</w></p></text>
     <text ref="_3"><p><w wid="_3_d1" lemma="facal" pos="n">b</w></p></text>
     <text ref="_4"><p><w wid="_4_d1" lemma="facal" pos="v">c</w></p></text>
-    <text ref="_192-11a"><p><w wid="_192-11a_d1" lemma="facal" pos="n">b</w></p></text>
+    <text ref="_192-11a"><p><w wid="_192_d1" lemma="facal" pos="n">b</w></p></text>
   </corpus>
 };
 XQUERY;
@@ -29,27 +29,11 @@ $main .= <<<'XQUERY'
 </checks>
 XQUERY;
 
-$curl = curl_init('http://localhost:8080/exist/rest/db');
-curl_setopt_array($curl, [
-    CURLOPT_RETURNTRANSFER => true,
-    CURLOPT_USERPWD => EXIST_USER . ':' . EXIST_PASSWORD,
-    CURLOPT_POST => true,
-    CURLOPT_HTTPHEADER => ['Content-Type: application/xml'],
-    CURLOPT_POSTFIELDS => '<query xmlns="http://exist.sourceforge.net/NS/exist"><text><![CDATA[' . $main . ']]></text></query>',
-    CURLOPT_TIMEOUT => 30,
-]);
-$body = curl_exec($curl);
-if (curl_getinfo($curl, CURLINFO_HTTP_CODE) !== 200) {
-    throw new RuntimeException('Elemental fixture execution failed: ' . curl_error($curl) . ' ' . $body);
-}
-$xml = simplexml_load_string((string)$body);
-if ($xml === false) {
-    throw new RuntimeException('Invalid fixture response');
-}
+$xml = (new ElementalFixture())->query($main);
 $checks = [
     'summary preserves all occurrences' => (string)($xml->xpath('//summary/forms/@count')[0] ?? '') === '6',
     'grouping uses form and POS' => count($xml->xpath('//summary/forms/form')) === 3,
-    'all distinct attestations and split parent retained' => (string)($xml->xpath('//summary/forms/form[@word-form="b"]/@text-ids')[0] ?? '') === '_1,_192,_3',
+    'all exact source attestations retained' => (string)($xml->xpath('//summary/forms/form[@word-form="b"]/@text-ids')[0] ?? '') === '_1,_3,_192-11a',
     'frequency mode has no text summary overhead' => count($xml->xpath('//native/forms/form/@text-ids')) === 0,
     'frequency counts unchanged' => (string)($xml->xpath('//native/forms/form[@word-form="b"]/@count')[0] ?? '') === '4',
     'text filter retained' => (string)($xml->xpath('//restricted/forms/@count')[0] ?? '') === '2',

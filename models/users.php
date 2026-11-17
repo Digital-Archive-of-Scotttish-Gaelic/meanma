@@ -159,6 +159,11 @@ SQL;
     return $user && $user->getIsActive() && $user->getSuperuser();
   }
 
+  public static function canEditCorpus(): bool {
+    $user = self::getUser($_SESSION['user'] ?? '');
+    return $user && $user->getIsActive() && ($user->getEditor() || $user->getSuperuser());
+  }
+
   public static function isAuthenticated(): bool {
     if (empty($_SESSION["user"]) || empty($_SESSION["loginTime"])) {
       return false;

@@ -66,9 +66,14 @@ class slip
 	 * Will refactor this once old manual references are deprecated
 	 */
 	public function getReferenceTemplate() {
-		$sql = "SELECT reference FROM text WHERE id = :id";
-		$result = $this->_db->fetch($sql, array(":id"=>$this->getTextId()));
-		return $result[0]["reference"];
+		$id = $this->getTextId();
+		if ($id === null || $id === '' || $id === '0' || $id === 0) {
+			return null;
+		}
+		$id = textidentifier::forMetadata($id, $this->_db->getDatabaseHandle());
+		$sql = "SELECT id, reference FROM text WHERE id = :id";
+		$result = $this->_db->fetch($sql, array(":id"=>$id));
+		return isset($result[0]) && (string)$result[0]['id'] === $id ? $result[0]['reference'] : null;
 	}
 
 	/**
@@ -77,15 +82,29 @@ class slip
 	public function getReferenceFromTemplate() {
         $text = $this->getText();
 		$template = $this->getReferenceTemplate();
+		$publication = $text->getPublicationDate();
+		$shortTitle = $text->getShortTitle();
+		if (str_contains((string)$text->getId(), '-')) {
+			$publication = security::escape($publication);
+			$shortTitle = security::escape($shortTitle ?: $text->getTitle());
+			// Keep basic citation formatting while escaping user-supplied markup and attributes.
+			$template = str_ireplace(['<p>', '</p>'], '', $template ?? '');
+			$template = strtr(security::escape($template), [
+				'&lt;em&gt;' => '<em>', '&lt;/em&gt;' => '</em>',
+				'&lt;i&gt;' => '<i>', '&lt;/i&gt;' => '</i>',
+				'&lt;strong&gt;' => '<strong>', '&lt;/strong&gt;' => '</strong>',
+				'&lt;b&gt;' => '<b>', '&lt;/b&gt;' => '</b>',
+			]);
+		}
         if ($template) {
             //strip <p> tags
             $template = str_ireplace(array("<p>", "</p>"), "", $template);
             //add the page number
             $reference = $this->getPage() //there is a page number, so replace
-                ? $text->getPublicationDate() . " " . str_ireplace("%p", "p.{$this->getPage()}", $template)
-                : $text->getPublicationDate() . " " . str_ireplace("%p", "", $template); //no page number
+                ? $publication . " " . str_ireplace("%p", "p.{$this->getPage()}", $template)
+                : $publication . " " . str_ireplace("%p", "", $template); //no page number
         } else {    //use the short_title in lieu of template
-            $reference = $text->getPublicationDate() . " <em>{$text->getShortTitle()}</em>";
+            $reference = $publication . " <em>{$shortTitle}</em>";
             if ($this->getPage()) {
                 $reference .= " p.{$this->getPage()}";
             }
@@ -123,7 +142,7 @@ class slip
 
 	public function getText() {
 		if (!$this->_text) {
-			$this->_text = new corpus_browse($this->getTextId(), $this->_db);
+			$this->_text = new corpus_browse($this->getTextId() ?: '0', $this->_db);
 		}
 		return $this->_text;
 	}
@@ -271,7 +290,7 @@ SQL;
         $this->_pagenum = $params["pagenum"];
 		$this->_headword = $this->_entry->getHeadword();
 		$this->_wordClass = $this->_entry->getWordclass();
-		$this->_entryId = $params["entryId"];
+		$this->_entryId = $params['entryId'] ?? $params['entry_id'] ?? $this->_entryId;
 		$this->_senseId = $params["subsense_id"];
 		$this->setWordform($params["wordform"]);
 		$this->_locked = $params["locked"];
@@ -283,8 +302,40 @@ SQL;
 	}
 
 	public function saveSlip($params) {
+		try {
+			return $this->_db->transaction(function () use ($params) {
+				$stored = self::lockEditableRow($this->getId(), $this->_db);
+				$textId = $params['text_id'] ?? $this->getTextId();
+				if ($this->getType() === 'corpus' && in_array($textId, [null, '', 0, '0'], true)) {
+					$textId = $this->getTextId();
+				}
+				if (!in_array($textId, [null, '', 0, '0'], true)) {
+					$textId = textidentifier::forMetadata($textId, $this->_db->getDatabaseHandle());
+					if ($this->getType() === 'corpus' && $textId !== (string)$this->getTextId()) {
+						throw new \InvalidArgumentException('The text identifier must match the corpus slip source.');
+					}
+					if (str_contains($textId, '-') || $textId !== (string)$stored['text_id']) {
+						textidentifier::existingMetadataId($textId, $this->_db, true);
+					}
+				}
+				$entryId = $params['entryId'] ?? $stored['entry_id'];
+				$entries = $this->_db->fetchAssoc('SELECT id FROM entry WHERE id = ? AND group_id = ?', [$entryId, $_SESSION['groupId']]);
+				if (!isset($entries[0]) || (string)$entries[0]['id'] !== (string)$entryId) {
+					throw new \InvalidArgumentException('The entry is unavailable in this workspace.');
+				}
+				$params['text_id'] = $textId ?? '';
+				$params['subsense_id'] = ($params['subsense_id'] ?? $stored['subsense_id']) ?: null;
+				return $this->writeSlip($params + $stored);
+			});
+		} catch (\PDOException $error) {
+			throw new \RuntimeException('The slip changes could not be saved.', 500, $error);
+		}
+	}
+
+	private function writeSlip(array $params) {
 		$params["updatedBy"] = $_SESSION["user"];
 		$this->populateClass($params);
+		$this->_text = null;
 		$this->_clearSlipMorphEntries();
 		$this->_slipMorph->setType($this->getWordClass());
 		$this->_slipMorph->populateClass($params);
@@ -304,9 +355,35 @@ SQL;
 		return $this;
 	}
 
-	public function unassignSense() {
-		$sql = "UPDATE slips SET subsense_id = null WHERE auto_id = {$this->getId()}";
-		$this->_db->exec($sql);
+	public static function lockEditableRow(mixed $id, database $db): array {
+		// slips.auto_id is a signed INT on the supported schema.
+		if ((!is_int($id) && !is_string($id)) || !preg_match('/\A[1-9][0-9]{0,9}\z/', (string)$id)
+			|| (int)$id > 2147483647) {
+			throw new \InvalidArgumentException('Invalid slip identifier.');
+		}
+		$rows = $db->fetchAssoc(
+			'SELECT s.* FROM slips s JOIN entry e ON e.id = s.entry_id
+			 WHERE s.auto_id = ? AND e.group_id = ? FOR UPDATE',
+			[$id, $_SESSION['groupId']]
+		);
+		if (!isset($rows[0])) {
+			throw new \RuntimeException('Slip not found in this workspace.', 404);
+		}
+		if ((int)$rows[0]['locked'] === 1 && !users::checkSuperuserAuth()) {
+			throw new \RuntimeException('This slip is locked. Ask a superuser to unlock it.', 403);
+		}
+		return $rows[0];
+	}
+
+	public function unassignSense(): void {
+		try {
+			$this->_db->transaction(function () {
+				$stored = self::lockEditableRow($this->getId(), $this->_db);
+				$this->_db->exec('UPDATE slips SET subsense_id = NULL WHERE auto_id = ?', [$stored['auto_id']]);
+			});
+		} catch (\PDOException $error) {
+			throw new \RuntimeException('The sense could not be unassigned.', 500, $error);
+		}
 	}
 
 	/*
@@ -318,7 +395,7 @@ SQL;
 		if ($wordclass != $this->getWordClass()) {
 			$this->_wordClass = $wordclass;
 			//remove all the senses
-			pilecategories::deletePilesForSlip($this->getId());
+			pilecategories::deletePilesForSlip($this->getId(), $this->_db);
 			//hack to workaround POS issues - TODO: discuss with MM
 			$tempPOS = array("noun" => "n", "noun phrase" => "nphr", "verb" => "v", "preposition" => "p", "verbal noun" => "vn",
 				"adjective" => "a", "adverb" => "A", "other" => "");
@@ -329,7 +406,7 @@ SQL;
 		if ($headword != $this->getHeadword()) {
 			$this->_headword = $headword;
 			//remove all the senses
-			pilecategories::deletePilesForSlip($this->getId());
+			pilecategories::deletePilesForSlip($this->getId(), $this->_db);
 		}
 		$this->_entry = entries::getEntryByHeadwordAndWordclass($headword, $wordclass, $this->_db);
 	}

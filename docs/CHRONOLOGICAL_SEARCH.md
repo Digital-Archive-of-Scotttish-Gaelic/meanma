@@ -2,6 +2,38 @@
 
 Dictionary View's optional earliest-attestation form ordering is documented separately in `DICTIONARY_ORDERING.md`. Its default remains Most frequent; the main corpus default remains chronological.
 
+## Parent and child text release (Elemental 1.4.0)
+
+A new child uses a canonical identifier such as `268-2` and stores its parent's exact ID in `partOf`. The child owns its title, dates, writer links, XML path and citation template. A blank internal date stays NULL. A metadata-only parent scopes search to its children. Numeric texts and existing numeric `partOf` relationships remain supported.
+
+Elemental reports the exact source reference of each match. MySQL supplies the chronology from `text.date` including fractions, then natural identifier order breaks date ties. NULL dates go last. The approved `_192-*` aliases can use parent 192's date if they lack their own metadata. Creating a slip requires metadata for the occurrence's nearest XML text and its exact resource path. Create and verify metadata for a legacy alias before excerpting it, even when its XML sits inside the parent resource.
+
+### Prepare the EC2 release
+
+- Record the PHP revision, PHP extensions, selected MySQL schema/version and current Elemental version. Use the approved private EC2 and eXide connection. Local tests use disposable databases and corpus fixtures. Local record counts, paths, credentials and previously published frequency files are specific to the local environment.
+- Confirm the intended PHP revision and candidate checksum with `shasum -a 256 elemental/meanma.xqm` or `sha256sum elemental/meanma.xqm`. The approved 1.4.0 checksum is `a521f54b15f3bd745f042f2ca0eee3de63b3d74fbf452b535719fd1dc4f51c04`.
+- Inventory both the PHP-side XML and active Elemental resources. For every affected source reconcile the exact reference, MySQL metadata row and `partOf`, WIDs, PHP XML path, Elemental resource identity and revisions. Record the intended replacements or additions and their hashes. Review legacy alias metadata separately. Back up both copies of the corpus before applying changes.
+- Rehearse on restored backups using the target definitions and a migration account that can inspect incoming and outgoing dependencies, including foreign keys in other schemas. Verify InnoDB for the migration tables and the slip, citation, translation, annotation and association tables. Verify the expected single-column primary keys on `text.id`, `text_writer.id`, and `slips.auto_id`. Allocate space for the copy ALTER, temporary sort files and backups.
+- Identify the active Apache HTTPS virtual host with `apache2ctl -S`. Back up the site's managed configuration, including the current feature-flag setting. EC2 uses mod_php. Place `SetEnv MEANMA_EXACT_TEXT_SEARCH 1` in the active MEANMA virtual host or its managed site include, scoped to the application. Check the configuration with `apache2ctl configtest` before the approved graceful reload. Leave the flag disabled during migration and module activation.
+
+### Deploy in order
+
+1. Have the release operator close editor access through the site's maintenance control, pause background jobs and imports, freeze Elemental corpus writes, and confirm MySQL writer sessions have drained. Preserve access for the release account and bounded smoke tests. Verify the freeze with a disposable test request and inspect for long-running transactions. Take restorable backups of MySQL, PHP corpus XML and Elemental resources. Record one consistent cutoff, including the MySQL binlog file and position or GTID set, or an equivalent recovery checkpoint. Verify the backups by restoring them into isolation and checking definitions, row counts and sample values, corpus hashes, resource permissions and the previous module and frequency resource.
+2. Verify the migration connection selects the intended MySQL schema. Run `php migrations/20261117_parent_child_text_identifiers.php` from the approved checkout. Retain the completion line. The migration verifies primary keys, dependencies, indexes and full-row digests even when already at target. MySQL commits ALTERs independently. The metadata-lock wait defaults to ten seconds. On any failure keep writes frozen, compare with the original backup and consult the reported schema state before retrying.
+3. Deploy the matching PHP revision and run `composer install --no-dev --prefer-dist --optimize-autoloader` in the approved checkout. Apply the reviewed corpus transition while writes remain frozen. In eXide, replace the contents of the existing `/db/apps/meanma/modules/meanma.xqm` resource with the verified candidate and preserve its owner, group and mode. Save that same resource to register the RESTXQ routes. Download it again privately and compare the SHA-256, verify `GET /exist/restxq/version` reports 1.4.0, and make a bounded `/word` request to check registration and exact source references.
+4. Enable the flag in the active Apache virtual host and perform the approved graceful reload after the configuration check. Verify through the actual HTTPS application with an authenticated, known child-only search whose sibling shares the same term. Check the exact child reference and exclusion of the sibling to confirm the web process sees the flag. Verify numeric search, metadata-only parent scope, approved legacy aliases, child navigation and highlighting, fractional dates, NULL-date ordering, and a POS-filtered page. Use test records to check paper and corpus edits, lock overrides, workspace boundaries, citation/translation/annotation rendering and deletions, and lemma editor access.
+5. Check bounded frequency lists, pagination and filtered XLSX exports. Record which frequency resource is active at reopening. Release the maintenance control, re-enable reviewed jobs and writer access, and confirm a permitted write and an expected denial from the application. Record the reopen time.
+
+### Roll back the coordinated release
+
+1. Freeze writes again and record the failure and last verified cutoff. Disable the exact search flag and restore the paired prior PHP revision and Elemental module at the same resource. Verify registration, permissions, checksums and version. Restore the matching PHP-side XML and Elemental corpus resources from the release inventory if the corpus transition ran.
+2. Before restoring MySQL, back up the migrated database and capture all writes since the original recovery cutoff using the binlog interval or equivalent record. Restore the prior consistent backup and reconcile later writes against it in isolation. Preserve child rows and any writes the earlier schema cannot represent for forward recovery. Converting string IDs back to integers can truncate or conflate child identifiers.
+3. Restore the prior frequency resource if it was published, then verify checksum, permissions and representative API results. Rerun the bounded search, navigation, slip, citation and authorization checks before reopening. Keep the prior environment and backup evidence paired with the release record.
+
+## Historical 1.3.2 reference
+
+The rest of this document records the earlier numeric-ID release.
+
 ## Components
 
 - `models/searchchronology.php` reads one MySQL chronology projection per search using dated rows first (`text.date ASC, text.id ASC`), followed by NULL-dated rows (`text.id ASC`).
@@ -42,7 +74,7 @@ The PHP client leaves chronology-list commas unescaped when constructing the int
 
 ## Deployment
 
-The tracked release is **1.3.2**, without experimental matching timers or caching. Its SHA-256 is `6c28b33c6055b022eb92b3b9ccc56d1003df136223330f078f2662a66be648f0`. Compared with the previously accepted 1.3.1 source (`d16dd7e4ac8d2365909452ffaa225413593485c4d390ff9fdae8dbfd77a05a10`), only the POS sequence-preservation correction and API version change. The dictionary occurrence template also carries the selected chronological/native order. See `DICTIONARY_ORDERING.md` for the reproduced defect and regression coverage.
+The release covered by this earlier procedure is **1.3.2**, without experimental matching timers or caching. Its SHA-256 is `6c28b33c6055b022eb92b3b9ccc56d1003df136223330f078f2662a66be648f0`. Compared with the previously accepted 1.3.1 source (`d16dd7e4ac8d2365909452ffaa225413593485c4d390ff9fdae8dbfd77a05a10`), only the POS sequence-preservation correction and API version change. The dictionary occurrence template also carries the selected chronological/native order. See `DICTIONARY_ORDERING.md` for the reproduced defect and regression coverage.
 
 The two byte-verified XQuery snapshots retain inherited whitespace. `.gitattributes` scopes the whitespace-check exception to those exact module paths, avoiding reformatting the accepted source or immutable legacy rollback; other release files retain normal whitespace checks.
 

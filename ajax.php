@@ -2,15 +2,26 @@
 
 namespace models;
 
+use InvalidArgumentException;
+use RuntimeException;
+
 require_once __DIR__ . '/includes/applicationBootstrap.php';
 require_once 'includes/securityBootstrap.php';
 
-$action = (string) ($_POST['action'] ?? $_GET['action'] ?? '');
+$action = $_POST['action'] ?? $_GET['action'] ?? '';
+if (!is_string($action)) {
+    http_response_code(400);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode(['error' => 'Invalid action.']);
+    exit;
+}
 if (security::isAjaxMutation($action)) {
 	security::requireStateChangingRequest();
 }
 
-$db = new database(); //TODO: consider remodelling SB
+try {
+$db = new database(throwErrors: true);
+$citationInput = $_POST + $_GET;
 
 // A request-supplied workspace may only name one of the authenticated user's
 // existing groups. Most actions continue to use the session's current group.
@@ -20,7 +31,7 @@ if (isset($_REQUEST['groupId'])) {
 		fn($group) => (string) $group->getId(),
 		$authenticatedUser->getGroups()
 	);
-	if (!in_array((string) $_REQUEST['groupId'], $allowedGroupIds, true)) {
+	if (!is_string($_REQUEST['groupId']) || !in_array($_REQUEST['groupId'], $allowedGroupIds, true)) {
 		http_response_code(403);
 		header('Content-Type: application/json; charset=utf-8');
 		echo json_encode(['error' => 'forbidden']);
@@ -30,12 +41,12 @@ if (isset($_REQUEST['groupId'])) {
 
 switch ($action) {
 	case "msPopulateModal":
-		$ms = manuscripts::getMSById($_GET["id"]);
+		$ms = manuscripts::getMSById($_GET["id"] ?? null);
 		$data = $ms->getModalData($_GET["chunkId"]);
 		echo json_encode($data);
 		break;
 	case "msGetEditionHtml":
-		$ms = manuscripts::getMSById($_GET["id"]);
+		$ms = manuscripts::getMSById($_GET["id"] ?? null);
 		$xml = $ms->getXml();
 		$xsl = new \DOMDocument;
 		$filename = $_GET["mode"] == "diplo" ? "diplomatic.xsl" : "semiDiplomatic.xsl";
@@ -49,15 +60,20 @@ switch ($action) {
 			echo json_encode(array("error" => "not_found"));
 		break;
     case "getContext":
-  	    $citation = new citation($db, $_GET["citationId"]);
-	    $citation->attachToSlip($_GET["slipId"]);
-  	    $citation->setType($_GET["type"]);
-  	    $citation->setPreContextScope($_GET["preScope"]);
-  	    $citation->setPostContextScope($_GET["postScope"]);
-
-	    $context = $citation->getContext(true);
-
-        echo json_encode($context);
+        new workspacewrite($db, lockMembership: false);
+        $slipId = workspacewrite::id($citationInput['slipId'] ?? null, 2147483647);
+        $source = collection::getSlipBySlipId($slipId, $db);
+        $rawId = $citationInput['citationId'] ?? '-1';
+        $id = $rawId === '-1' ? null : workspacewrite::id($rawId);
+        if ($id !== null && !citation::isAttachedToSlip($slipId, $id, $db)) {
+            throw new RuntimeException('Citation not found on this slip.', 404);
+        }
+        $citation = new citation($db, $id, $source);
+        $citation->setType(citationmutation::choice($citationInput['type'] ?? null, citation::$types));
+        $citation->setPreContextScope(citationmutation::scope($citationInput['preScope'] ?? null));
+        $citation->setPostContextScope(citationmutation::scope($citationInput['postScope'] ?? null));
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode($citation->getContext(true), JSON_INVALID_UTF8_SUBSTITUTE);
         break;
 	case "getSlips":
 		$slipInfo = collection::getAllSlipInfo($_GET["offset"], $_GET["limit"], $_GET["search"], $_GET["sort"], $_GET["order"], $_GET["type"], $db);
@@ -73,11 +89,15 @@ switch ($action) {
 			echo json_encode(array("count" => count($_SESSION["printSlips"])));
 		break;
   case "loadSlip":
-
-    $slip = ($_GET["filename"])
-	    ? new corpus_slip($_GET["filename"], $_GET["id"], $_GET["auto_id"], $_GET["pos"], $db)
-	    : new paper_slip($_GET["auto_id"], $_GET["entryId"], null, $db);
-    $slip->updateResults($_GET["index"]); //ensure that "view slip" (and not "create slip") displays
+    $slipId = $_POST['auto_id'] ?? $_GET['auto_id'] ?? null;
+    if (!$slipId) {
+        throw new InvalidArgumentException('A slip identifier is required.');
+    }
+    $slip = collection::getSlipBySlipId($slipId, $db);
+    $index = $_POST['index'] ?? $_GET['index'] ?? null;
+    if (is_string($index) && ctype_digit($index)) {
+        $slip->updateResults($index);
+    }
     $textId = $slip->getTextId();
     $referenceTemplate = $slip->getReferenceFromTemplate();
     $results = array("locked"=>$slip->getLocked(), "auto_id"=>$slip->getId(), "owner"=>$slip->getOwnedBy(),
@@ -94,7 +114,7 @@ switch ($action) {
 	    $results["citation"][$citationId]["context"] = $context["html"];
 	    foreach ($citation->getTranslations() as $translation) {
 	    	$tid = $translation->getId();
-		    $results["citation"][$citationId]["translation"][$tid]["content"] = $translation->getContent();
+		    $results["citation"][$citationId]["translation"][$tid]["content"] = $translation->getContentHtml();
 		    $results["citation"][$citationId]["translation"][$tid]["type"] = $translation->getType();
 	    }
     }
@@ -103,6 +123,7 @@ switch ($action) {
     $superuser = $user->getSuperuser();
     $results["canEdit"] =  $superuser || (!$slip->getIsLocked()) ? 1 : 0;
     //
+    header('Content-Type: application/json');
     echo json_encode($results);
     break;
 	case "getCitationsBySlipId":
@@ -111,7 +132,7 @@ switch ($action) {
 		foreach ($citationIds as $cid) {
 			$citation = new citation($db, $cid);
 			$translations = $citation->getTranslations();
-			$translation = isset($translations[0]) ? $translations[0]->getContent() : null;
+			$translation = isset($translations[0]) ? $translations[0]->getContentHtml() : null;
 			$slip = $citation->getSlip();
 			$reference = $slip->getReference();   //deprecate once auto references are in place
 	//		$page = $slip->getPage();   //also a temporary solution SB - remember that this WILL slow the system
@@ -121,109 +142,85 @@ switch ($action) {
 		}
 		echo json_encode($citationInfo);
     break;
-	case "loadCitation":
-		if ($_GET["id"] == "-1") {  //create a new citation
-			$citation = new citation($db);
-			$citation->attachToSlip($_GET["slipId"]);
-		} else {
-			$citation = new citation($db, $_GET["id"]);
-		}
-		$tagContext = $_GET["context"] == "false" ? false : true;     //used to provide popups for trimming context
-		$edit = $_GET["edit"];   //used to provide dropdown menus for editing citations
-		$slip = $citation->getSlip();
-		$slipType = $slip->getType();
-		$translations = $citation->getTranslations();
-		$translationCount = count($translations);
-		$translationIds = $firstTranslationContent = $firstTranslationType = "";
-		if ($translationCount) {
-			$translationIds = $citation->getTranslationIdsString();
-			$firstTranslationContent = $translations[0]->getContent();
-			$firstTranslationType = $translations[0]->getType();
-		}
-		$context = $citation->getContext($tagContext, $edit); //check context 1st to ensure correct pre and post scope values
-		$citationData = array("id" => $citation->getId(), "preScope" => $citation->getPreContextScope(),
-			"postScope" => $citation->getPostContextScope(), "type" => $citation->getType(),
-			"firstTranslationContent" => $firstTranslationContent, "firstTranslationType" => $firstTranslationType,
-			"translationCount" => $translationCount, "translationIds" => $translationIds);
-		//check whether we are dealing with a corpus slip or a paper slip
-		if ($slipType == "corpus") {  //corpus slip
-			$citationData["context"] = $context;
-		} else {                                                                    //paper slip
-			$citationData["preContextString"] = $citation->getPreContextString();
-			$citationData["postContextString"] = $citation->getPostContextString();
-		}
-		echo json_encode($citationData);
-		break;
-	case "saveCitation":
-		$citation = new citation($db, $_GET["id"]);
-		$citation->setType($_GET["type"]);
-		$citation->setPreContextScope($_GET["preScope"]);
-		$citation->setPostContextScope($_GET["postScope"]);
-		$citation->setPreContextString($_POST["preContextString"]);
-		$citation->setPostContextString($_POST["postContextString"]);
-		$citation->save();
-		break;
-	case "deleteCitation":
-		//! only superusers can do this
-			/*$user = users::getUser($_SESSION["user"]);
-		if (!$user->getSuperuser()) {
-			return json_encode(array("message" => "not authorised"));
-		}*/
-		citation::delete($_GET["id"], $db);
-		break;
-	case "createTranslation":
-		$translation = new translation($db, null, $_GET["citationId"]);
-		$translationCount = count($translation->getCitation()->getTranslations());
-		echo json_encode(array("id" => $translation->getId(), "type" => $translation->getType(),
-			"content" => "", "translationCount" => $translationCount));
-		break;
-	case "loadTranslation":
-		$translation = new translation($db, $_GET["id"]);
-		$citation = $translation->getCitation();
-		echo json_encode(array("type" => $translation->getType(), "content" => $translation->getContent(), "cid" => $citation->getId()));
-		break;
-	case "saveTranslation":
-		$translation = new translation($db, $_POST["translationId"], $_POST["citationId"]);
-		$translation->setType($_POST["type"]);
-		$translation->setContent($_POST["content"]);
-		$translation->save();
-		break;
-	case "deleteTranslation":
-		//! only superusers can do this
-		/*
-			$user = users::getUser($_SESSION["user"]);
-		if (!$user->getSuperuser()) {
-			return json_encode(array("message" => "not authorised"));
-		} */
-		translation::delete($_GET["id"], $db);
-		break;
-	case "deleteSlips":
-				//! only superusers can do this
-			$user = users::getUser($_SESSION["user"]);
-		if (!$user->getSuperuser()) {
-			return json_encode(array("message" => "not authorised"));
-		}
-		collection::deleteSlips($_GET["slipIds"], $db);
-		break;
-	case "deleteEntries":
-		//! only superusers can do this
-			$user = users::getUser($_SESSION["user"]);
-		if (!$user->getSuperuser()) {
-			return json_encode(array("message" => "not authorised"));
-		}
-		$response = entries::deleteEntries($_GET["entryIds"], $db);
-		echo json_encode(array("response" => $response));
-		break;
+    case "loadCitation":
+        new workspacewrite($db, lockMembership: false);
+        $rawId = $citationInput['id'] ?? null;
+        $id = $rawId === '-1' ? null : workspacewrite::id($rawId);
+        $source = null;
+        if ($id === null || isset($citationInput['slipId'])) {
+            $slipId = workspacewrite::id($citationInput['slipId'] ?? null, 2147483647);
+            $source = collection::getSlipBySlipId($slipId, $db);
+            if ($id !== null && !citation::isAttachedToSlip($slipId, $id, $db)) {
+                throw new RuntimeException('Citation not found on this slip.', 404);
+            }
+        }
+        $citation = new citation($db, $id, $source);
+        $edit = (int)citationmutation::choice($citationInput['edit'] ?? '0', ['0', '1', '2']);
+        $tagContext = ($citationInput['context'] ?? 'true') !== 'false';
+        $context = $citation->getContext($tagContext, $edit);
+        $translations = $citation->getTranslations();
+        $response = [
+            'id' => $citation->getId() ?? -1,
+            'preScope' => $citation->getPreContextScope(),
+            'postScope' => $citation->getPostContextScope(),
+            'type' => $citation->getType(),
+            'firstTranslationContent' => isset($translations[0]) ? $translations[0]->getContentHtml() : '',
+            'firstTranslationType' => isset($translations[0]) ? $translations[0]->getType() : '',
+            'translationCount' => count($translations),
+            'translationIds' => $citation->getTranslationIdsString(),
+        ];
+        if ($citation->getSlip()->getType() === 'corpus') {
+            $response['context'] = $context;
+        } else {
+            $response['preContextString'] = $citation->getPreContextHtml();
+            $response['postContextString'] = $citation->getPostContextHtml();
+        }
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode($response, JSON_INVALID_UTF8_SUBSTITUTE);
+        break;
+    case "createCitation":
+    case "saveCitation":
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode((new citationmutation($db))->saveCitation($citationInput, $action === 'createCitation'),
+            JSON_INVALID_UTF8_SUBSTITUTE);
+        break;
+    case "attachCitation":
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode((new citationmutation($db))->attach(
+            $citationInput['id'] ?? null, $citationInput['sourceSlipId'] ?? null, $citationInput['destinationSlipId'] ?? null
+        ));
+        break;
+    case "deleteCitation":
+        (new citationmutation($db))->deleteCitation($citationInput['id'] ?? null);
+        break;
+    case "createTranslation":
+    case "saveTranslation":
+    case "deleteTranslation":
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode((new citationmutation($db))->translation($action, $citationInput), JSON_INVALID_UTF8_SUBSTITUTE);
+        break;
+    case "loadTranslation":
+        new workspacewrite($db, lockMembership: false);
+        $translation = new translation($db, workspacewrite::id($citationInput['id'] ?? null));
+        $citation = $translation->getCitation();
+        echo json_encode(['type' => $translation->getType(), 'content' => $translation->getContentHtml(),
+            'cid' => $citation->getId()], JSON_INVALID_UTF8_SUBSTITUTE);
+        break;
+    case "deleteSlips":
+        collection::deleteSlips($citationInput['slipIds'] ?? null, $db);
+        break;
+    case "deleteEntries":
+        echo json_encode(['response' => entries::deleteEntries($citationInput['entryIds'] ?? null, $db)]);
+        break;
 	case "loadSlipData":                             //this is only used externally as an API (by e.g. briathradan
 		$result = collection::getSlipInfoBySlipId($_GET["id"], $db, $_GET["groupId"]);
 		$slip = collection::getSlipBySlipId($_GET["id"], $db);
 		$citations = $slip->getCitations();
 		$citation = reset($citations);
-		$translations = $citation->getTranslations();
-		$translation = reset($translations);
-		$slipInfo = $result[0];
-		$slipInfo["context"] = $citation->getContext();
-		$slipInfo["translation"] = $translation->getContent();
+        $translations = $citation ? $citation->getTranslations() : [];
+        $slipInfo = $result[0];
+        $slipInfo["context"] = $citation ? $citation->getContext() : null;
+        $slipInfo["translation"] = isset($translations[0]) ? $translations[0]->getContentHtml() : '';
 		echo json_encode($slipInfo);
 		break;
 	case "loadSenseData":                           //this is only used externally as an API (by e.g. briathradan
@@ -236,18 +233,20 @@ switch ($action) {
 		echo json_encode(array("id" => $slip->getId(), "wordclass" => $slip->getWordClass(), "pos" => $slip->getPOS()));
 		break;
 	case "getPileCategoriesForNewWordclass":
-		$slip = ($_GET["slipType"] == "corpus")
-			? new corpus_slip($_GET["filename"], $_GET["id"], $_GET["auto_id"], $_GET["pos"], $db)
-			: new paper_slip($_GET["auto_id"], $_GET["entryId"], null, $db);
-		$oldEntryId = $slip->getEntryId();
-		$slip->updateEntry($_GET["headword"], $_GET["wordclass"]);  //update entry with new wordclass
-		$_GET["entryId"] = $slip->getEntryId();
-		$slip->saveSlip($_GET);
-		// check the old entry for this slip and delete if now empty
-		if (entries::isEntryEmpty($oldEntryId, $db)) {
-			entries::deleteEntry($oldEntryId, $db);
-		}
-		$piles = $slip->getUnusedPiles();
+        $slip = $db->transaction(function () use ($db) {
+            slip::lockEditableRow($_GET['auto_id'] ?? null, $db);
+            $slip = collection::getSlipBySlipId($_GET['auto_id'], $db, $_GET['pos'] ?? null);
+            $oldEntryId = $slip->getEntryId();
+            $slip->updateEntry($_GET["headword"], $_GET["wordclass"]);  //update entry with new wordclass
+            $_GET["entryId"] = $slip->getEntryId();
+            $slip->saveSlip($_GET);
+            // check the old entry for this slip and delete if now empty
+            if (entries::isEntryEmpty($oldEntryId, $db)) {
+                entries::deleteEntry($oldEntryId, $db);
+            }
+            return $slip;
+        });
+        $piles = $slip->getUnusedPiles();
 		$unusedPileInfo = array();
 		foreach ($piles as $pile) {
 			$unusedPileInfo[$pile->getId()] = array("name" => $pile->getName(), "description" => $pile->getDescription());
@@ -255,15 +254,21 @@ switch ($action) {
 		echo json_encode(array("entryId" => $slip->getEntryId(), "pileInfo" => $unusedPileInfo));
 		break;
   case "saveSlip":
-    $slip = ($_GET["slipType"] == "corpus")
-	    ? new corpus_slip($_POST["filename"], $_POST["id"], $_POST["auto_id"], $_POST["pos"], $db, $_POST["wordform"], $_POST["lemma"])
-	    : new paper_slip($_POST["auto_id"], $_POST["entryId"], $_POST["wordform"], $db);
-    unset($_POST["action"]);
-    $slip->saveSlip($_POST);
+    try {
+        $db->transaction(function () use ($db) {
+            $slip = ($_POST['slipType'] ?? $_GET['slipType'] ?? '') === 'corpus'
+                ? new corpus_slip($_POST['filename'] ?? null, $_POST['id'] ?? null, $_POST['auto_id'] ?? null,
+                    $_POST['pos'] ?? null, $db, $_POST['wordform'] ?? null, $_POST['lemma'] ?? null)
+                : new paper_slip($_POST['auto_id'] ?? null, $_POST['entryId'] ?? null, $_POST['wordform'] ?? null, $db);
+            $slip->saveSlip($_POST);
+        });
+    } catch (\PDOException $error) {
+        throw new RuntimeException('The slip changes could not be saved.', 500, $error);
+    }
     echo "success";
     break;
   case "addTextIdToSlip":
-		collection::addTextIdToSlip($_GET["slipId"], $_GET["textId"], $db);
+		collection::addTextIdToSlip($_POST['slipId'] ?? $_GET['slipId'] ?? null, $_POST['textId'] ?? $_GET['textId'] ?? null, $db);
 		echo json_encode(array("msg" => "success"));
 		break;
   case "getSlipLinkHtml":
@@ -285,23 +290,37 @@ switch ($action) {
 		echo json_encode(array("success" => true));
 		break;
   case "saveSlipPile":
-    pilecategories::saveSlipPile($_POST["slipId"], $_POST["pileId"], $db);
-    collection::touchSlip($_POST["slipId"]);
+    $db->transaction(function () use ($db) {
+        $stored = slip::lockEditableRow($_POST['slipId'] ?? null, $db);
+        $pileId = $_POST['pileId'] ?? null;
+        pilecategories::requireWorkspacePile($pileId, $db, (string)$stored['entry_id']);
+        pilecategories::saveSlipPile($stored['auto_id'], $pileId, $db);
+        collection::touchSlip($stored['auto_id'], $db);
+    });
     echo "success";
     break;
   case "addPile":
-		$pileId = pilecategories::addPile($_GET["name"], $_GET["description"], $_GET["entryId"], $db);
-		pilecategories::saveSlipPile($_GET["slipId"], $pileId, $db);
-		echo json_encode(array("pileId" => $pileId, "pileDescription" => $_GET["description"]));
-		break;
+    $pileId = $db->transaction(function () use ($db) {
+        $stored = slip::lockEditableRow($_GET['slipId'] ?? null, $db);
+        $pileId = pilecategories::addPile($_GET['name'], $_GET['description'], $stored['entry_id'], $db);
+        pilecategories::saveSlipPile($stored['auto_id'], $pileId, $db);
+        return $pileId;
+    });
+    echo json_encode(['pileId' => $pileId, 'pileDescription' => $_GET['description']]);
+    break;
   case "editPile":
-		pilecategories::updatePile($_GET["id"], $_GET["name"], $_GET["description"], $db);
-		//remove association with slip
-		if ($_GET["slipId"]) {
-			pilecategories::deleteSlipPile($_GET["slipId"], $_GET["id"], $db);
-			collection::touchSlip($_GET["slipId"]);
-		}
-		break;
+    $db->transaction(function () use ($db) {
+        $slipId = $_GET['slipId'] ?? null;
+        $stored = $slipId ? slip::lockEditableRow($slipId, $db) : null;
+        $pileId = $_GET['id'] ?? null;
+        pilecategories::requireWorkspacePile($pileId, $db, isset($stored['entry_id']) ? (string)$stored['entry_id'] : null);
+        pilecategories::updatePile($pileId, $_GET['name'], $_GET['description'], $db);
+        if ($stored !== null) {
+            pilecategories::deleteSlipPile($stored['auto_id'], $pileId, $db);
+            collection::touchSlip($stored['auto_id'], $db);
+        }
+    });
+    break;
   case "getDictionaryResults":
     $locs = $_POST["locs"];
     $pagenum = $_POST["pageNumber"];
@@ -314,8 +333,9 @@ switch ($action) {
     $paginatedLocations = array_slice($locations, $offset, $perpage);
     foreach ($paginatedLocations as $location) {
       $elems = explode(' ', $location);
-      if ($filename != $elems[0]) {
-        $filename = trim ($elems[0],'_') . '.xml';
+      $nextFilename = textidentifier::fromCorpusRef($elems[0]) . '.xml';
+      if ($filename !== $nextFilename) {
+        $filename = $nextFilename;
         $fileHandler = new xmlfilehandler($filename);
       }
       $context = $fileHandler->getContext($elems[1], 8, 8);
@@ -380,40 +400,15 @@ case "updateIssue":
 		}
 		echo json_encode(array("message" => $message));
 		break;
-case "createEmendation":
-		$emendation = new emendation($db, null, $_GET["cid"]);
-		$emendation->setType($_GET["type"]);
-		$emendation->setTokenId($_GET["tid"]);
-		$emendation->setPosition($_GET["pos"]);
-		$emendation->save();
-		echo json_encode(array("id" => $emendation->getId()));
-		break;
-case "updateEmendation":
-		$emendation = new emendation($db, $_GET["id"]);
-		$emendation->setContent($_GET["content"]);
-		$emendation->save();
-		break;
-case "deleteEmendation":
-		emendation::delete($_GET["id"], $db);
-		break;
-case "createDeletion":
-		$deletion = new deletion($db, null, $_GET["cid"]);
-		$deletion->setTokenIdStart($_GET["tid"]);
-		$deletion->save();
-		echo json_encode(array("id" => $deletion->getId()));
-		break;
-case "updateDeletion":
-		$deletion = new deletion($db, $_GET["id"]);
-		$deletion->setTokenIdEnd($_GET["tid"]);
-		if ($_GET["startId"]) {
-			$deletion->setTokenIdStart($_GET["startId"]);
-		}
-		$deletion->save();
-		echo json_encode(array("message" => "saved"));
-		break;
-case "deleteDeletion":
-		deletion::delete($_GET["id"], $db);
-		break;
+    case "createEmendation":
+    case "updateEmendation":
+    case "deleteEmendation":
+    case "createDeletion":
+    case "updateDeletion":
+    case "deleteDeletion":
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode((new citationmutation($db))->annotation($action, $citationInput));
+        break;
 case "saveSense":
 		$sense = new sense($db, $_POST["id"], $_POST["entryId"]);
 		$sense->setLabel($_POST["label"]);
@@ -440,32 +435,40 @@ case "swapSense":
 			"parentId" => $sense->getSubsenseOf()));
 		break;
 case "unassignSense":
-		$slip = new slip($_GET["id"], $db);
+        $slip = new slip($_POST['id'] ?? $_GET['id'] ?? null, $db);
 		$slip->unassignSense();
 		break;
 case "editLemma":
-        $id = $_GET["id"];
-        $textId = $_GET["textId"];
-        $fileHandler = new xmlfilehandler($textId.'.xml', XML_FILEPATH);
+        if (!users::canEditCorpus()) {
+            throw new RuntimeException('Corpus editor access is required.', 403);
+        }
+        // The legacy UI sends these fields in the POST body.
+        $edit = $_POST + $_GET;
+        $id = xmlfilehandler::validateWordId($edit['id'] ?? null);
+        $textId = textidentifier::requireNumericMetadataId($edit['textId'] ?? null);
+        $fileHandler = new xmlfilehandler($textId.'.xml', getenv('MEANMA_CORPUS_XML_ROOT') ?: XML_FILEPATH);
         $xml = $fileHandler->getXml();
-        $result = $xml->xpath("//*[@id='{$id}']");
-        $element = $result[0];
-        $element['lemma'] = $_GET["lemma"];
-        $element['pos'] = $_GET["pos"];
+        $element = $xml->xpath("//dasg:w[@wid='{$id}' or @id='{$id}']")[0] ?? null;
+        if ($element === null) {
+            throw new RuntimeException('Corpus word not found.', 404);
+        }
+        $element['lemma'] = $edit['lemma'];
+        $element['pos'] = $edit['pos'];
         $newForm = '';
-        if ($_GET["split"] == 1) {
+        if (($edit['split'] ?? null) == 1) {
             unset($element['lemma']);
             $element->children()[0] = '';   //delete the existing wordform
-            foreach ($_GET["lemmas"] as $key => $lemma) {
-                $form = $_GET["forms"][$key];
+            foreach ($edit['lemmas'] as $key => $lemma) {
+                $form = $edit['forms'][$key];
                 $newForm .= $form;
                 $newForm = $element->addChild('form', $form);
                 $newForm['lemma'] = $lemma;
             }
             $element = $newForm;
         }
-        $saved = $xml->asXML(XML_FILEPATH . $textId  . '.xml');
-        echo json_encode(array('saved' => $saved, 'get' => $_GET));
+        $saved = $xml->asXML($fileHandler->getPath());
+        header('Content-Type: application/json');
+        echo json_encode(['saved' => $saved]);
         break;
 
     case "search":
@@ -480,37 +483,64 @@ case "editLemma":
         break;
     case "xsearch":                     // the newer XML search with eXist
         $search = new xsearch($db->getDatabaseHandle());
-        $results = $search->getResults($_GET);
+        $results = $search->getResults($_POST + $_GET);
         echo $results;
         break;
     case "getCombinedMetadata":     // fetch the extra text and slip metadata required for search results from EB API
-        $input = json_decode(file_get_contents('php://input'), true);
+        $input = json_decode(file_get_contents('php://input'));
+        if (!is_object($input)) {
+            throw new InvalidArgumentException('Invalid metadata request.');
+        }
+        $input = (array)$input;
         $tids = $input['tids'] ?? [];
         $wids = $input['wids'] ?? [];
+        if (!is_array($tids) || !is_array($wids)) {
+            throw new InvalidArgumentException('Invalid metadata request.');
+        }
+        $supportedIds = [];
+        $unavailable = [];
+        foreach ($tids as $value) {
+            $id = textidentifier::fromCorpusRef($value);
+            if (str_contains($id, '-') && !textidentifier::supportsChildMetadata($db->getDatabaseHandle())) {
+                $unavailable[] = $id;
+            } else {
+                $supportedIds[] = $id;
+            }
+        }
+        $wids = array_map([xmlfilehandler::class, 'validateWordId'], $wids);
 
         $textMeta = [];
         $slipMeta = [];
 
-        if (!empty($tids)) {
-            $placeholders = implode(',', array_fill(0, count($tids), '?'));
-            $sql = "SELECT id AS tid, date, date_display, short_title FROM text WHERE id IN ($placeholders)";
-            $textMeta = $db->fetchAssoc($sql, $tids);
+        if ($supportedIds !== []) {
+            $placeholders = implode(',', array_fill(0, count($supportedIds), '?'));
+            $sql = "SELECT id AS tid, date, date_display, title, short_title, filepath FROM text WHERE id IN ($placeholders)";
+            foreach ($db->fetchAssoc($sql, $supportedIds) as $row) {
+                $row['tid'] = (string)$row['tid'];
+                if (in_array($row['tid'], $supportedIds, true)) {
+                    $row['date_display_html'] = $row['date_display'] === null ? null : displaydate::html($row['date_display']);
+                    $textMeta[] = $row;
+                }
+            }
         }
 
         if (!empty($wids)) {
             $placeholders = implode(',', array_fill(0, count($wids), '?'));
-            $sql = "SELECT auto_id, id, text_id, filename, wordform FROM slips WHERE id IN ($placeholders)";
-            $slipMeta = $db->fetchAssoc($sql, $wids);
+            $sql = "SELECT s.auto_id, s.id, s.text_id, s.filename, s.wordform
+                    FROM slips s JOIN entry e ON e.id = s.entry_id
+                    WHERE e.group_id = ? AND s.id IN ($placeholders)";
+            $slipMeta = $db->fetchAssoc($sql, [$_SESSION['groupId'], ...$wids]);
         }
 
         header('Content-Type: application/json');
         echo json_encode([
             'textMeta' => $textMeta,
-            'slipMeta' => $slipMeta]);
+            'slipMeta' => $slipMeta,
+            'unavailableTextIds' => array_values(array_unique($unavailable))]);
         break;
     case "getResultContext":
-        $fh = new XMLFileHandler($_GET["filename"]);
-        $id = $_GET["wid"];
+        $id = xmlfilehandler::validateWordId($_GET['wid'] ?? null);
+        $fh = new xmlfilehandler($_GET['filename'] ?? null);
         echo json_encode($fh->getContext($id, 12, 12));
         break;
     case "getFrequencies":
@@ -537,4 +567,17 @@ case "editLemma":
         break;
     default:
 		echo json_encode(array("error"=>"undefined action"));
+}
+} catch (\PDOException $exception) {
+    http_response_code(500);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode(['error' => 'The database operation could not be completed.']);
+} catch (InvalidArgumentException | RuntimeException $exception) {
+    $status = $exception instanceof InvalidArgumentException ? 400 : $exception->getCode();
+    if (!in_array($status, [400, 403, 404, 409, 500], true)) {
+        throw $exception;
+    }
+    http_response_code($status);
+    header('Content-Type: application/json');
+    echo json_encode(['error' => $exception->getMessage()]);
 }

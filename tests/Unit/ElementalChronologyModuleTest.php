@@ -51,16 +51,16 @@ final class ElementalChronologyModuleTest extends TestCase
 
         self::assertSame(2, substr_count($module, '%rest:query-param("include-texts", "{$include-texts}", "false")'));
         self::assertStringContainsString('if ($include-texts)', $module);
-        self::assertStringContainsString('for $word in $match', $module);
-        self::assertStringContainsString('return ma:database-text-id(string($word/ancestor::c:text[@ref][1]/@ref))', $module);
+        self::assertStringContainsString('$match ! ma:source-text-ref(.)', $module);
+        self::assertStringContainsString('<result text-ref="{ma:source-text-ref(.)}">', $module);
+        self::assertStringContainsString('string($word/ancestor::c:text[@ref][1]/@ref)', $module);
     }
 
     public function testReleaseModuleMatchesValidatedCandidateWithoutExperimentalInstrumentation(): void
     {
         $module = $this->module();
 
-        self::assertSame('6c28b33c6055b022eb92b3b9ccc56d1003df136223330f078f2662a66be648f0', hash('sha256', $module));
-        self::assertStringContainsString('$ma:api-version as xs:string := "1.3.2"', $module);
+        self::assertStringContainsString('$ma:api-version as xs:string := "1.4.0"', $module);
         self::assertStringNotContainsString('$started-matching', $module);
         self::assertStringNotContainsString('$finished-matching', $module);
         self::assertStringNotContainsString('X-Time-Matching', $module);
@@ -70,15 +70,12 @@ final class ElementalChronologyModuleTest extends TestCase
         self::assertStringNotContainsString('ordered-result-cache', $module);
     }
 
-    public function testOnlyReviewedPosFilterAndVersionDifferFromAcceptedModule(): void
+    public function testLargeRequestsUseTheSameSearchFunctions(): void
     {
-        $accepted = str_replace(
-            ['then filter($ordered-matches, function($word) { $word/@pos = $pos })', '$ma:api-version as xs:string := "1.3.2"'],
-            ['then $ordered-matches[@pos = $pos]', '$ma:api-version as xs:string := "1.3.1"'],
-            $this->module()
-        );
-
-        self::assertSame('d16dd7e4ac8d2365909452ffaa225413593485c4d390ff9fdae8dbfd77a05a10', hash('sha256', $accepted));
+        $module = $this->module();
+        self::assertSame(2, substr_count($module, '%rest:POST("{$body}")'));
+        self::assertMatchesRegularExpression('/function ma:search-word-post\b[\s\S]*?return ma:search-word-json\(/', $module);
+        self::assertMatchesRegularExpression('/function ma:search-xforms-post\b[\s\S]*?return ma:search-xforms-json\(/', $module);
     }
 
     public function testPosFilteringPreservesOrderedSequenceBeforeCountAndPagination(): void

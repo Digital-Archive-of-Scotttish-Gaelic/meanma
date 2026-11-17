@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-require __DIR__ . '/../../includes/passwords.php';
+require __DIR__ . '/fixture.php';
 require __DIR__ . '/../bootstrap.php';
 
 $database = new PDO('sqlite::memory:');
@@ -51,23 +51,7 @@ $main .= "\n<checks>" .
     '<hightail>' . $search('frequent', 10001, 10, 'false') . '</hightail>' .
     '</checks>';
 
-$curl = curl_init('http://localhost:8080/exist/rest/db');
-curl_setopt_array($curl, [
-    CURLOPT_RETURNTRANSFER => true,
-    CURLOPT_USERPWD => EXIST_USER . ':' . EXIST_PASSWORD,
-    CURLOPT_POST => true,
-    CURLOPT_HTTPHEADER => ['Content-Type: application/xml'],
-    CURLOPT_POSTFIELDS => '<query xmlns="http://exist.sourceforge.net/NS/exist"><text><![CDATA[' . $main . ']]></text></query>',
-    CURLOPT_TIMEOUT => 30,
-]);
-$body = curl_exec($curl);
-if (curl_getinfo($curl, CURLINFO_HTTP_CODE) !== 200) {
-    throw new RuntimeException('Elemental occurrence fixture failed: ' . curl_error($curl) . ' ' . $body);
-}
-$xml = simplexml_load_string((string)$body);
-if ($xml === false) {
-    throw new RuntimeException('Invalid fixture response');
-}
+$xml = (new ElementalFixture())->query($main);
 $xml->registerXPathNamespace('c', 'https://dasg.ac.uk/corpus/');
 $ids = static fn(string $section): array => array_map('strval', $xml->xpath('//' . $section . '//c:w[@match="true"]/@wid'));
 $expected = ['_192-11a_d1', '_2_d1', '_1_d9', '_1_d2', '_3_d9', '_3_d2', '_4_d1', '_5_d1'];

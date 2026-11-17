@@ -377,6 +377,12 @@ HTML;
 	private function _writeSearchResult($result, $index) {
 		$context = $result["context"];
 		$pos = new models\partofspeech($result["pos"]);
+		$date = models\displaydate::html($result['date_display']);
+		$dateTooltip = models\security::escape($date);
+		[$lemma, $posCode, $posLabel, $textTitle, $page, $filename, $wordId] = array_map(
+			[models\security::class, 'escape'],
+			[$result['lemma'], $result['pos'], $pos->getLabel(), $result['title'], $result['page'], $result['filename'], $result['id']]
+		);
 
 		$reference = str_replace("%p", " p." . $result["page"], $result["reference"]);
 		$reference = <<<HTML
@@ -384,16 +390,17 @@ HTML;
 HTML;
 
 		$title = <<<HTML
-        Headword: {$result["lemma"]}<br>
-        POS: {$result["pos"]} ({$pos->getLabel()})<br>
-        Date: {$result["date_display"]}<br>
-        Title: {$result["title"]}<br>
-        Page No: {$result["page"]}<br><br>
-        {$result["filename"]}<br>{$result["id"]}
+        Headword: {$lemma}<br>
+        POS: {$posCode} ({$posLabel})<br>
+        Date: {$date}<br>
+        Title: {$textTitle}<br>
+        Page No: {$page}<br><br>
+        {$filename}<br>{$wordId}
 HTML;
+		$title = models\security::escape($title);
 		$slipLinkHtml = models\collection::getSlipLinkHtml($result, $index, $this->_db);
 		echo <<<HTML
-				<td class="extendedField"><span data-toggle="tooltip" title="{$result["date_display"]}">
+				<td class="extendedField"><span data-toggle="tooltip" data-html="true" title="{$dateTooltip}">
 					{$result["date_internal"]}</span></td>
 				<td class="extendedField">{$reference}</td>
         <td style="text-align: right;">{$context["pre"]["output"]}</td>

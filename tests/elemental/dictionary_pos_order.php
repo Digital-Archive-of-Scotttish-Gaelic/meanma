@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-require __DIR__ . '/../../includes/passwords.php';
+require __DIR__ . '/fixture.php';
 require __DIR__ . '/../bootstrap.php';
 
 $collectionName = 'meanma_dictionary_pos_test_' . bin2hex(random_bytes(6));
@@ -10,27 +10,7 @@ if (!preg_match('/^meanma_dictionary_pos_test_[a-f0-9]{12}$/', $collectionName))
     throw new RuntimeException('Invalid isolated fixture collection');
 }
 $collection = '/db/' . $collectionName;
-$request = static function (string $query): SimpleXMLElement {
-    $handle = curl_init('http://localhost:8080/exist/rest/db');
-    curl_setopt_array($handle, [
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_USERPWD => EXIST_USER . ':' . EXIST_PASSWORD,
-        CURLOPT_POST => true,
-        CURLOPT_HTTPHEADER => ['Content-Type: application/xml'],
-        CURLOPT_POSTFIELDS => '<query xmlns="http://exist.sourceforge.net/NS/exist"><text><![CDATA[' . $query . ']]></text></query>',
-        CURLOPT_CONNECTTIMEOUT => 2,
-        CURLOPT_TIMEOUT => 15,
-    ]);
-    $body = curl_exec($handle);
-    if ($body === false || curl_getinfo($handle, CURLINFO_HTTP_CODE) !== 200) {
-        throw new RuntimeException('Isolated POS fixture failed: ' . curl_error($handle) . ' ' . substr((string)$body, 0, 1200));
-    }
-    $xml = simplexml_load_string($body);
-    if ($xml === false) {
-        throw new RuntimeException('Invalid POS fixture response');
-    }
-    return $xml;
-};
+$request = (new ElementalFixture())->query(...);
 $created = false;
 
 try {

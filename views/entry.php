@@ -337,7 +337,7 @@ HTML;
 					"title" => $row["title"],
 					"page" => $row["page"]
 				);
-				$filenameElems = explode('_', $row["filename"]);
+				$dateTooltip = models\security::escape(models\displaydate::html($row['date_display']));
 				//corpus slips have a filename, paper slips do not
 				$textLink = $row["filename"] ? '<a target="_blank" href="#" class="entryCitationTextLink"><small>view in text</small>' : '';
 				$emojiHtml = $row["filename"] ? "" : '<span data-toggle="tooltip" data-placement="top" title="paper slip">&#x1F4DD;</span>';
@@ -349,11 +349,8 @@ HTML;
 						data-filename="{$row["filename"]}"
 						data-id="{$row["id"]}"
 						data-tid="{$row["tid"]}"
-						data-date_display="{$row["date_display"]}"
+						data-display-date-html="{$dateTooltip}"
 						data-date_internal="{$row["date_internal"]}">
-					<!--td data-toggle="tooltip"
-						title="#{$filenameElems[0]} p.{$row["page"]}: {$row["date_display"]}"
-						class="entryCitationContext"></td-->
 					<td class="entryCitationContext"></td> 
 					<td id="citationSlip_{$row["auto_id"]}" class="citationType"></td>
 					<td>{$emojiHtml}</td>
@@ -543,7 +540,8 @@ HTML;
 					continue;             // no slip data so move on
 				}
 				$filenameElems = explode('_', $row["filename"]);
-				$translation = $row["translation"];
+				$dateTooltip = models\security::escape(models\displaydate::html($row['date_display']));
+				$translation = models\security::escape($row["translation"]);
 				$slipLinkData = array(
 					"auto_id" => $row["auto_id"],
 					"lemma" => $row["lemma"],
@@ -551,7 +549,6 @@ HTML;
 					"id" => $row["id"],
 					"filename" => $row["filename"],
 					"uri" => "",
-					"date_display" => $row["date_display"],
 					"date_internal" => $row["date_internal"],
 					"title" => $row["title"],
 					"page" => $row["page"]
@@ -566,7 +563,7 @@ HTML;
 							data-precontextscope="{$row["preContextScope"]}"
 							data-postcontextscope="{$row["postContextScope"]}"
 							data-translation="{$translation}"
-							data-date_display="{$row["date_display"]}"
+							data-display-date-html="{$dateTooltip}"
 							data-date_internal="{$row["date_internal"]}">
 						<!--td data-toggle="tooltip"
 							title="#{$filenameElems[0]} p.{$row["page"]}: {$row["date_of_lang"]} : {$translation}"
@@ -934,11 +931,8 @@ HTML;
 			      var formsOnly = $("input[name='formsOptions']:checked").val() == "formsOnly" ? true : false;  
 			      var slipId = $(this).attr('data-slipid');
 			      var internalDate = $(this).attr('data-date_internal');
-			      var displayDate = $(this).attr('data-date_display');
+			      var displayDate = $(this).attr('data-display-date-html');
 			      var html = '';
-			      if (internalDate) {
-			        html += '<a href="#" data-toggle="tooltip" title="'+displayDate+'" class="text-muted">' + internalDate + '.</a> ';
-			      } 
 			      var wid = $(this).attr('data-id');
 			      var tid = $(this).attr('data-tid');
 			      var tr = $(this);
@@ -981,7 +975,13 @@ HTML;
 							    html += getCitationHtml("sense", data.sense, slipId); //there is a sense so write it 
 							  }
 				      }			      
-				      tr.find('.entryCitationContext').html(html);
+				      var context = tr.find('.entryCitationContext').html(html);
+				      if (internalDate) {
+				        var dateLink = $('<a>', {
+				          href: '#', 'data-toggle': 'tooltip', 'data-html': 'true', title: displayDate, class: 'text-muted'
+				        }).text(internalDate + '.');
+				        context.prepend(dateLink, ' ');
+				      }
 			      })
 			        .then(function () {
 			          $(citationsContainerId).attr('data-loaded', true);

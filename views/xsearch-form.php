@@ -4,6 +4,9 @@ $selectedOrder = ($_GET['order'] ?? '') === 'native' ? 'native' : 'chronological
 $nativeChecked = $selectedOrder === 'native' ? 'checked' : '';
 $chronologicalChecked = $selectedOrder === 'chronological' ? 'checked' : '';
 $dictionaryOrder = models\dictionaryorder::normalize($_GET['dictionary-order'] ?? 'desc');
+$formTextId = models\security::escape($_GET['id'] ?? '0');
+$minDate = (int)($minMaxDates['min'] ?? 0);
+$maxDate = (int)($minMaxDates['max'] ?? 0);
 
 echo <<<HTML
 			<div class="row">
@@ -17,7 +20,7 @@ echo <<<HTML
 		              <input type="hidden" name="m" value="corpus">
 		              <input type="hidden" name="a" value="xsearch"/>
 		              <input type="hidden" name="dictionary-order" value="{$dictionaryOrder}"/>
-		              <input type="hidden" name="id" value="{$_GET["id"]}">
+		              <input type="hidden" name="id" value="{$formTextId}">
 		              <button name="submit" class="btn btn-primary" type="submit">search</button>
 		            </div>
 		          </div>
@@ -116,7 +119,7 @@ echo <<<HTML
 HTML;
 
 //Date range
-if (!empty($minMaxDates)) {
+if (isset($minMaxDates['min'], $minMaxDates['max'])) {
     ?>
         <div class="form-group">
             <p>Restrict by date range:</p>
@@ -206,13 +209,11 @@ $posHtml = <<<HTML
 HTML;
 echo $posHtml;
 
-$id = $_GET["id"] != 0 ? "_" . $_GET["id"] : "";    //ignore the "root" 0 text
 echo <<<HTML
 		            <note><em>Select multiple options by using CTRL key (Windows) or Command key (Mac)</em></note>
 		        </div>
           </div> <!-- end col -->
         </div>  <!-- end row -->
-        <input type="hidden" name="text" value="{$id}">
       </form>
 
 
@@ -223,9 +224,9 @@ echo <<<HTML
         
       $( "#dateRangeSelector" ).slider({
         range:true,
-        min: {$minMaxDates["min"]},
-        max: {$minMaxDates["max"]},
-        values: [ {$minMaxDates["min"]}, {$minMaxDates["max"]} ],
+        min: {$minDate},
+        max: {$maxDate},
+        values: [ {$minDate}, {$maxDate} ],
         slide: function( event, ui ) {
           var output = ui.values[0] + "-" + ui.values[1];
           $("#selectedDates").val(output);

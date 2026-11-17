@@ -1,12 +1,20 @@
 <?php
 
+require_once __DIR__ . '/includes/applicationBootstrap.php';
+require_once __DIR__ . '/includes/securityBootstrap.php';
+try {
+    $textId = models\textidentifier::requireNumericMetadataId($_GET['tid'] ?? null);
+    $xmlHandler = new models\xmlfilehandler($textId . '.xml', XML_FILEPATH);
+} catch (InvalidArgumentException | RuntimeException $exception) {
+    http_response_code($exception instanceof InvalidArgumentException ? 400 : $exception->getCode());
+    exit(models\security::escape($exception->getMessage()));
+}
 require_once "includes/htmlHeader.php";
-$filename = $_GET["tid"].'.xml';
+$textIdJson = json_encode($textId, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP);
 
 writeEditModal();
 
 
-$xmlHandler = new models\xmlfilehandler($filename, XML_FILEPATH);
 $xml = $xmlHandler->getXml();
 
 
@@ -51,7 +59,7 @@ $(function () {
     
     $(document).on('click', '#saveEdit', function () {
         let wordId = $('#wordId').val();
-        let textId = '{$_GET['tid']}';
+        let textId = {$textIdJson};
         let lemma = $('#lemma').val();
         let pos = $('#pos').val();
         let split = $('#split').val();

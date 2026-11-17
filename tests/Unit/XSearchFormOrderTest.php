@@ -37,14 +37,14 @@ final class XSearchFormOrderTest extends TestCase
 
         self::assertStringContainsString('loadPage(1, true)', $view);
         self::assertStringContainsString("'&order=' + encodeURIComponent(order)", $view);
-        self::assertStringContainsString("json_encode((\$params['order'] ?? 'chronological') === 'native' ? 'native' : 'chronological')", $view);
+        self::assertStringContainsString('const dictionaryOccurrenceOrder = "chronological";', $view);
         self::assertStringContainsString("'&order=' + encodeURIComponent(dictionaryOccurrenceOrder)", $view);
         self::assertStringContainsString("'order' => \$params['order']", $view);
     }
 
-    public function testDictionaryOccurrenceJavascriptUsesTheSelectedOrder(): void
+    public function testDictionaryOccurrenceJavascriptRemainsChronological(): void
     {
-        foreach (['' => 'chronological', 'chronological' => 'chronological', 'native' => 'native', 'invalid' => 'chronological'] as $selected => $expected) {
+        foreach (['', 'chronological', 'native', 'invalid'] as $selected) {
             $previousGet = $_GET;
             $_GET = ['view' => 'corpus', 'id' => '0'];
             $params = ['q' => 'craobh', 'mode' => 'head-form', 'text' => '_1,_2'];
@@ -59,7 +59,7 @@ final class XSearchFormOrderTest extends TestCase
                 $_GET = $previousGet;
             }
 
-            self::assertStringContainsString('const dictionaryOccurrenceOrder = "' . $expected . '";', $html);
+            self::assertStringContainsString('const dictionaryOccurrenceOrder = "chronological";', $html);
         }
     }
 

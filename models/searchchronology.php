@@ -5,11 +5,10 @@ declare(strict_types=1);
 namespace models;
 
 use PDO;
-use RuntimeException;
 
 final class searchchronology
 {
-    public function __construct(private PDO $database)
+    public function __construct(private PDO $database, private bool $stringMetadataIds = false)
     {
     }
 
@@ -20,40 +19,61 @@ final class searchchronology
 
     public function projection(string $textFilter = ''): array
     {
-        $restrictedIds = self::databaseIdsFromTextFilter($textFilter);
-        $parameters = [];
-
-        if ($restrictedIds !== []) {
-            $placeholders = implode(',', array_fill(0, count($restrictedIds), '?'));
-            $sql = "SELECT id, date FROM text WHERE id IN ($placeholders) ORDER BY date IS NULL ASC, date ASC, id ASC";
-            $parameters = $restrictedIds;
-        } else {
-            $sql = "SELECT id, date FROM text ORDER BY date IS NULL ASC, date ASC, id ASC";
+        $restrictedIds = $this->stringMetadataIds
+            ? textidentifier::filterIds($textFilter)
+            : self::databaseIdsFromTextFilter($textFilter);
+        $lookupIds = $restrictedIds;
+        if ($this->stringMetadataIds) {
+            foreach ($restrictedIds as $id) {
+                $parent = textidentifier::legacyChronologyParent($id);
+                if ($parent !== null && !in_array($parent, $lookupIds, true)) {
+                    $lookupIds[] = $parent;
+                }
+            }
         }
-
-        $statement = $this->database->prepare($sql);
+        $sql = 'SELECT id, date FROM text';
+        $parameters = $lookupIds;
+        if ($lookupIds !== []) {
+            $placeholders = implode(',', array_fill(0, count($lookupIds), '?'));
+            $sql .= " WHERE id IN ($placeholders)";
+            if ($this->stringMetadataIds) {
+                // An exact comparison also protects against enabling the search
+                // contract against the old integer schema by mistake.
+                $sql .= " AND CAST(id AS CHAR) IN ($placeholders)";
+                $parameters = array_merge($lookupIds, $lookupIds);
+            }
+        }
+        $statement = $this->database->prepare($sql . ' ORDER BY date IS NULL ASC, date ASC');
         $statement->execute($parameters);
         $rows = $statement->fetchAll(PDO::FETCH_ASSOC);
 
-        $foundIds = array_map(static fn(array $row): int => (int)$row['id'], $rows);
-        $missingIds = $restrictedIds !== []
-            ? array_values(array_diff($restrictedIds, $foundIds))
-            : [];
-
-        $datedIds = [];
-        $undatedIds = $missingIds;
+        $dated = [];
+        $undatedIds = [];
+        $foundIds = [];
         foreach ($rows as $row) {
+            $id = textidentifier::fromCorpusRef($row['id']);
+            $foundIds[] = $id;
             if ($row['date'] === null) {
-                $undatedIds[] = (int)$row['id'];
+                $undatedIds[] = $id;
             } else {
-                $datedIds[] = (int)$row['id'];
+                // Keep the order and decimal precision from MySQL.
+                $dated['date:' . $row['date']][] = $id;
             }
         }
 
-        sort($undatedIds, SORT_NUMERIC);
-
+        $datedIds = [];
+        foreach ($dated as $ids) {
+            usort($ids, [textidentifier::class, 'compare']);
+            array_push($datedIds, ...$ids);
+        }
+        foreach (array_diff($restrictedIds, $foundIds) as $id) {
+            if (!in_array(textidentifier::legacyChronologyParent($id), $foundIds, true)) {
+                $undatedIds[] = $id;
+            }
+        }
+        usort($undatedIds, [textidentifier::class, 'compare']);
         $formatIds = static fn(array $ids): array => array_map(
-            static fn(int $id): string => '_' . $id,
+            static fn(string $id): string => '_' . $id,
             $ids
         );
         $undatedTextIds = $formatIds($undatedIds);
@@ -68,19 +88,10 @@ final class searchchronology
     {
         $ids = [];
 
-        foreach (explode(',', $textFilter) as $textId) {
-            $textId = trim($textId);
-            if ($textId === '') {
-                continue;
-            }
-
-            if (!preg_match('/^_?(\d+)(?:-.+)?$/', $textId, $matches)) {
-                throw new RuntimeException('Invalid corpus text identifier: ' . $textId);
-            }
-
-            $ids[(int)$matches[1]] = true;
+        foreach (textidentifier::filterIds($textFilter) as $id) {
+            $numericId = textidentifier::legacyChronologyParent($id) ?? textidentifier::requireNumericMetadataId($id);
+            $ids['_' . $numericId] = $numericId;
         }
-
-        return array_keys($ids);
+        return array_values($ids);
     }
 }

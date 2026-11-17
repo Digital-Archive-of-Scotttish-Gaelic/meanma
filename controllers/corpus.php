@@ -1,8 +1,7 @@
 <?php
 
 namespace controllers;
-use models, views;
-use models\DynamicModel;
+use InvalidArgumentException, RuntimeException, models, views;
 
 class corpus
 {
@@ -10,8 +9,8 @@ class corpus
 
     public function __construct()
     {
-        $_GET["pp"] = ($_GET["pp"]) ? $_GET["pp"] : 10; // number of results per page
-        $_GET["page"] = ($_GET["page"]) ? $_GET["page"] : 1; // results page number
+        $_GET["pp"] = ($_GET["pp"] ?? null) ?: 10; // number of results per page
+        $_GET["page"] = ($_GET["page"] ?? null) ?: 1; // results page number
         if (!$this->_db) {
             $this->_db = new models\database();
         }
@@ -19,13 +18,33 @@ class corpus
 
     public function run($action)
     {
-
-        $id = isset($_GET["id"]) ? $_GET["id"] : "0"; // the root corpus has id = 0
-        // A temporary hack to restrict browsing for Manuscripts workspace to only MSS texts
-        if ($_SESSION["groupId"] == 4 && $id == "0") {
-            $id = "804";
+        try {
+            $id = $_GET['id'] ?? '0'; // The virtual corpus root.
+            if ($id !== '0') {
+                $id = $action === 'xsearch'
+                    ? models\textidentifier::fromCorpusRef($id)
+                    : models\textidentifier::forMetadata($id, $this->_db->getDatabaseHandle());
+            }
+            $_GET['id'] = $id;
+            // The Manuscripts workspace defaults to its parent in the browse view.
+            if (($_SESSION['groupId'] ?? null) == 4 && $id === '0' && $action !== 'xsearch') {
+                $id = '804';
+            }
+            $this->runForText($action, $id);
+        } catch (InvalidArgumentException $exception) {
+            http_response_code(400);
+            echo models\security::escape($exception->getMessage());
+        } catch (RuntimeException $exception) {
+            if (!in_array($exception->getCode(), [404, 409, 500], true)) {
+                throw $exception;
+            }
+            http_response_code($exception->getCode());
+            echo models\security::escape($exception->getMessage());
         }
+    }
 
+    private function runForText($action, string $id): void
+    {
         switch ($action) {
             case "browse":
                 $model = new models\corpus_browse($id, $this->_db);
@@ -44,28 +63,20 @@ class corpus
                     $params["order"] = in_array($_GET["order"] ?? '', ['native', 'chronological'], true)
                         ? $_GET["order"]
                         : 'chronological';
-                    $texts = "";
-                    if ($_GET["selectedDates"]) {
-                        $dates = explode("-", $_GET["selectedDates"]);
-
-                        $pdo = $this->_db->getDatabaseHandle();
-
-                        $sth = $pdo->prepare('SELECT id FROM text WHERE date >= ? AND date <= ?');
-                        $sth->execute(array($dates[0], $dates[1]));
-                        $results = $sth->fetchAll(\PDO::FETCH_ASSOC);
-                        $ids = array_column($results, 'id');
-                        $texts = implode(',', array_map(fn($id) => '_' . $id, $ids));
+                    $scope = (new models\corpussearchscope(
+                        $this->_db->getDatabaseHandle(),
+                        stringMetadataIds: models\xsearch::exactTextSearchEnabled()
+                    ))
+                        ->resolve($id, $_GET['selectedDates'] ?? null);
+                    $params['text'] = implode(',', $scope ?? []);
+                    $noMatchingTexts = $scope === [];
+                    if (!$noMatchingTexts) {
+                        models\collection::writeSlipDiv();
                     }
-                    $params["text"] = $texts;
-                    models\collection::writeSlipDiv();
                     require_once 'views/xsearch-results.php';
                 } else {                    //no query, so show the search form
-                    if ($_GET["id"]) {  //not whole corpus, so don't show dates or districts options
-                        $minMaxDates = $districts = array();
-                    } else {    //only add dates and districts if searching whole corpus
-                        $minMaxDates = models\corpus_search::getMinMaxDates();
-                        $districts = models\districts::getAllDistrictsInfo();
-                    }
+                    $minMaxDates = models\corpus_search::getMinMaxDates();
+                    $districts = $id === '0' ? models\districts::getAllDistrictsInfo() : [];
                     $distinctPOS = models\partofspeech::getAllLabels();
                     $this->writeSubHeading();
                     require_once 'views/xsearch-form.php';
@@ -78,8 +89,8 @@ class corpus
                 break;
             case "save":
                 $model = new models\corpus_browse($id, $this->_db);
-                $model->save($_POST);
-                $model = new models\corpus_browse($id, $this->_db);
+                $savedId = $model->save($_POST);
+                $model = new models\corpus_browse($savedId, $this->_db);
                 $view = new views\corpus_browse($model, $this->_db);
                 $view->show();
                 break;
@@ -108,6 +119,8 @@ class corpus
 
     protected function writeSubHeading() {
         $user = models\users::getUser($_SESSION["user"]);
+        $textId = models\security::escape($_GET['id']);
+        $urlId = rawurlencode($_GET['id']);
         if ($_GET["id"]) {    //if this is a subtext don't write the date range block
             $dateRangeBlock = $districtBlock = "";
         }
@@ -129,16 +142,16 @@ HTML;
 HTML;
         } else {
             echo <<<HTML
-			  <li class="nav-item"><a class="nav-link" href="?m=corpus&a=browse&id={$_GET["id"]}">view text #{$_GET["id"]}</a></li>
-			  <li class="nav-item"><div class="nav-link active">searching text #{$_GET["id"]}</div></li>
+			  <li class="nav-item"><a class="nav-link" href="?m=corpus&a=browse&id={$urlId}">view text #{$textId}</a></li>
+			  <li class="nav-item"><div class="nav-link active">searching text #{$textId}</div></li>
 HTML;
             if ($user->getSuperuser()) {
                 echo <<<HTML
-			      <li class="nav-item"><a class="nav-link" href="?m=corpus&a=edit&id={$_GET["id"]}">edit text #{$_GET["id"]}</a></li>
+			      <li class="nav-item"><a class="nav-link" href="?m=corpus&a=edit&id={$urlId}">edit text #{$textId}</a></li>
 HTML;
             }
             echo <<<HTML
-				  <li class="nav-item"><a class="nav-link" href="?m=corpus&a=generate&id={$_GET["id"]}">text #{$_GET["id"]} wordlist</a></li>
+				  <li class="nav-item"><a class="nav-link" href="?m=corpus&a=generate&id={$urlId}">text #{$textId} wordlist</a></li>
 HTML;
         }
         echo <<<HTML

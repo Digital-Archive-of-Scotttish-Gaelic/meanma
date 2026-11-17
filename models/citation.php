@@ -16,20 +16,24 @@ class citation
 
 	public static $types = array("draft", "sense", "form");  //the possible values for citation type
 
-	public function __construct($db, $id = null) {
+	public function __construct($db, $id = null, ?slip $source = null) {
 		$this->_db = $db;
+		$this->_slip = $source;
 		if ($id) {
 			$this->_id = $id;
 			$this->_load();
 		} else {
-			$this->_init();
+			$this->_init($source === null);
 		}
 	}
 
-	private function _init() {
+	private function _init(bool $persist) {
 		$this->_preContextScope = self::SCOPE_DEFAULT;
 		$this->_postContextScope = self::SCOPE_DEFAULT;
 		$this->_type = "draft";   //default for new citation
+		if (!$persist) {
+			return;
+		}
 		$sql = <<<SQL
 			INSERT INTO citation (`preContextScope`, `postContextScope`, `type`) VALUES(:pre, :post, :type);
 SQL;
@@ -55,8 +59,8 @@ SQL;
 			SELECT * FROM citation c WHERE id = :id
 SQL;
 		$result = $this->_db->fetch($sql, array(":id" => $this->getId()));
-		$row = $result[0];
-		$this->_type = $row["type"];
+		$row = $result[0] ?? throw new \RuntimeException('Citation not found in this workspace.', 404);
+        $this->_type = $row["type"];
 		$this->_preContextScope = $row["preContextScope"];
 		$this->_postContextScope = $row["postContextScope"];
 		$this->_preContextString = $row["preContextString"];
@@ -104,15 +108,20 @@ SQL;
 
 	public function attachToSlip($slipId) {
 		$this->_slip = collection::getSlipBySlipId($slipId, $this->_db);
-		if ($this->_slip->getSlipIsAttachedToCitation($this->getId())) {
+		if (self::isAttachedToSlip($slipId, $this->getId(), $this->_db, true)) {
 			return;   //slip is already attached
 		}
 		$sql = <<<SQL
-			REPLACE INTO slip_citation (`slip_id`, `citation_id`) VALUES (:slipId, :citationId)
+			INSERT INTO slip_citation (`slip_id`, `citation_id`) VALUES (:slipId, :citationId)
 SQL;
 		$this->_db->exec($sql, array(":slipId" => $slipId, ":citationId" => $this->getId()));
 		$this->_slip->addCitation($this);
 	}
+
+    public static function isAttachedToSlip(int $slipId, int $citationId, database $db, bool $lock = false): bool {
+        return (bool)$db->fetchAssoc('SELECT slip_id FROM slip_citation WHERE slip_id = ? AND citation_id = ?'
+            . ($lock ? ' FOR UPDATE' : ''), [$slipId, $citationId]);
+    }
 
 
 	/**
@@ -124,10 +133,11 @@ SQL;
 	 */
 	public function getContext($tagContext = false, $edit = false, $type = null) {
 		$context["html"] = $context["preDisable"] = $context["postDisable"] = $context["prelimit"] = $context["postlimit"] = "";
+		$preIncrementDisable = $postIncrementDisable = '';
 
 		if ($this->_slip->getType() == "paper") {      //paper slip
-			$context["html"] = $this->getPreContextString() . ' <mark class="hi">' . $this->_slip->getWordform() . '</mark> '
-				. $this->getPostContextString();
+			$context["html"] = $this->getPreContextHtml() . ' <mark class="hi">'
+				. security::escape($this->_slip->getWordform()) . '</mark> ' . $this->getPostContextHtml();
 		} else {                                         //corpus_slip
 			$handler = new xmlfilehandler($this->_slip->getFilename());
 			$preScope = $this->getPreContextScope();
@@ -146,14 +156,14 @@ SQL;
 				$postIncrementDisable = "disabled";
 			}
 			$contextHtml = $context["pre"]["output"];
-			if ($context["pre"]["endJoin"] != "right" && $context["pre"]["endJoin"] != "both") {
+			if (!in_array($context["pre"]["endJoin"] ?? '', ['right', 'both'], true)) {
 				$contextHtml .= ' ';
 			}
-			$wordformHtml = ($emendations) ? $context["word"]["output"] : $context["word"];
+			$wordformHtml = is_array($context["word"]) ? $context["word"]["output"] : $context["word"];
 			$contextHtml .= <<<HTML
-                <mark class="hi slipWordInContext" data-headwordid="{$context["headwordId"]}">{$wordformHtml}</mark>
+                <mark class="hi slipWordInContext" data-headwordid="{$context["id"]}">{$wordformHtml}</mark>
 HTML;
-			if ($context["post"]["startJoin"] != "left" && $context["post"]["startJoin"] != "both") {
+			if (!in_array($context["post"]["startJoin"] ?? '', ['left', 'both'], true)) {
 				$contextHtml .= ' ';
 			}
 			$contextHtml .= $context["post"]["output"];
@@ -163,8 +173,8 @@ HTML;
 		}
 
 		return array("html" => $context["html"], "preIncrementDisable" => $context["preDisable"], "postIncrementDisable" =>
-			$context["postDisable"], "prelimit" => $context["prelimit"], "postlimit" => $context["postlimit"],
-            "pagenum" => $context["pagenum"]);
+			$context["postDisable"], "prelimit" => $context["prelimit"] ?? '', "postlimit" => $context["postlimit"] ?? '',
+            "pagenum" => $context["pagenum"] ?? null);
 	}
 
 	/**
@@ -172,20 +182,22 @@ HTML;
 	 * Deletes all attached translations for the citation
 	 */
 	public static function delete($id, $db) {
-		//translations
-		$sql = <<<SQL
-			DELETE t, ct FROM translation t
-				JOIN citation_translation ct ON t.id = ct.translation_id
-				WHERE ct.citation_id = :id
-SQL;
-		$db->exec($sql, array(":id" => $id));
-		//citation
-		$sql = <<<SQL
-			DELETE c, sc FROM citation c 
-				JOIN slip_citation sc ON c.id = sc.citation_id
-				WHERE c.id = :id
-SQL;
-		$db->exec($sql, array(":id" => $id));
+        $translations = $db->fetchAssoc(
+            'SELECT DISTINCT translation_id FROM citation_translation WHERE citation_id = ? ORDER BY translation_id',
+            [$id]
+        );
+        foreach ($translations as $row) {
+            $translationId = $row['translation_id'];
+            $db->fetchAssoc('SELECT id FROM translation WHERE id = ? FOR UPDATE', [$translationId]);
+            $db->exec('DELETE FROM citation_translation WHERE citation_id = ? AND translation_id = ?', [$id, $translationId]);
+            if (!$db->fetchAssoc('SELECT citation_id FROM citation_translation WHERE translation_id = ? FOR UPDATE', [$translationId])) {
+                $db->exec('DELETE FROM translation WHERE id = ?', [$translationId]);
+            }
+        }
+        foreach (['emendation', 'deletion', 'slip_citation'] as $table) {
+            $db->exec("DELETE FROM $table WHERE citation_id = ?", [$id]);
+        }
+        $db->exec('DELETE FROM citation WHERE id = ?', [$id]);
 	}
 
 	//GETTERS
@@ -213,6 +225,14 @@ SQL;
 		return $this->_postContextString;
 	}
 
+    public function getPreContextHtml(): string {
+        return citationhtml::format($this->_preContextString);
+    }
+
+    public function getPostContextHtml(): string {
+        return citationhtml::format($this->_postContextString);
+    }
+
 	public function getTranslations() {
 		return $this->_translations;
 	}
@@ -239,7 +259,7 @@ SQL;
 				SELECT slip_id FROM slip_citation WHERE citation_id = :id
 SQL;
 			$result = $this->_db->fetch($sql, array(":id" => $this->getId()));
-			$this->_slip = collection::getSlipBySlipId($result[0]["slip_id"], $this->_db);
+			$this->_slip = collection::getSlipBySlipId($result[0]["slip_id"] ?? throw new \RuntimeException('Citation not found in this workspace.', 404), $this->_db);
 		}
 
 		return $this->_slip;

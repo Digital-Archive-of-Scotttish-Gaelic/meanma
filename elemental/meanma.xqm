@@ -27,7 +27,7 @@ declare namespace ft = "http://exist-db.org/xquery/lucene";
  : Configuration setting for the path to the database
  : collection in which to find the Meanma documents.
  :)
-declare %private variable $ma:api-version as xs:string := "1.3.2";
+declare %private variable $ma:api-version as xs:string := "1.4.0";
 declare %private variable $ma:data-collection-path as xs:string := "/db/apps/meanma";
 declare %private variable $ma:default-context-size as xs:integer := 7;
 
@@ -679,6 +679,24 @@ function ma:search-word-json(
     )
 };
 
+(: Large projections can use the same search contract in an XML request body. :)
+declare
+    %rest:POST("{$body}")
+    %rest:path("/word")
+    %rest:consumes("application/xml")
+    %rest:produces("application/json")
+    %output:method("json")
+function ma:search-word-post($body as document-node()) {
+    let $request := $body/search
+    return ma:search-word-json(
+        $request/@word-form/string(), $request/@head-form/string(),
+        $request/@pos/string(), $request/@text/string(), $request/@context/string(),
+        ($request/@cross-line-groups/string(), "true")[1], $request/@experimental/string(),
+        $request/@start/string(), $request/@limit/string(), $request/@include-total/string(),
+        $request/@order/string(), $request/@chronology/string(), $request/@undated/string()
+    )
+};
+
 declare
     %rest:HEAD
     %rest:path("/word")
@@ -785,18 +803,14 @@ function ma:search-word(
     let $started := util:system-time()
     let $word-form as xs:string* := $word-form ! ma:word-form-variants(.)
     let $pos as xs:string* := ma:expand-comma-separated-values($pos)
+    let $order-value as xs:string := lower-case(normalize-space(($order[1], "native")[1]))
+    let $validation-error as xs:string? := ma:validate-search-order($order-value, $text, $chronology, $undated)
     let $text as xs:string* := ma:expand-comma-separated-values($text)
     let $context as xs:integer* := ma:expand-comma-separated-values($context) ! ma:safe-string-to-integer(.)
     let $pre-context as xs:integer := ($context[1], $ma:default-context-size)[1]
     let $post-context as xs:integer := ($context[2], $context[1], $ma:default-context-size)[1]
-    let $order-value as xs:string := lower-case(normalize-space(($order[1], "native")[1]))
     let $chronology as xs:string* := ma:expand-comma-separated-values($chronology)
     let $undated as xs:string* := ma:expand-comma-separated-values($undated)
-    let $validation-error as xs:string? := ma:validate-search-order($order-value, $chronology, $undated)
-    let $effective-chronology as xs:string* :=
-        if ($order-value eq "chronological" and empty($validation-error))
-        then ma:effective-chronology($text, $chronology, $undated)
-        else $chronology
     let $finished-pre-processing := util:system-time() 
     return
 
@@ -814,7 +828,7 @@ function ma:search-word(
 	let $all-matching-words :=
         let $ordered-matches :=
             if ($order-value eq "chronological")
-            then ma:search-word-chronological($word-form, $head-form, $text, $effective-chronology)
+            then ma:search-word-chronological($word-form, $head-form, $text, $chronology, $undated)
             else ma:search-word($word-form, $head-form, $text)
         return
             if (exists($pos))
@@ -846,7 +860,7 @@ function ma:search-word(
         (: Add context only to the paginated matches :)
 		let $matching-words-in-context :=
 			$matching-words !
-				<result>{
+				<result text-ref="{ma:source-text-ref(.)}">{
 					ma:add-word-context(
 						.,
 						$pre-context,
@@ -880,16 +894,22 @@ declare
     %private
 function ma:validate-search-order(
     $order as xs:string,
-    $chronology as xs:string*,
-    $undated as xs:string*
+    $text as xs:string*,
+    $chronology-values as xs:string*,
+    $undated-values as xs:string*
 ) as xs:string? {
+  let $chronology := ma:expand-comma-separated-values($chronology-values)
+  let $undated := ma:expand-comma-separated-values($undated-values)
+  return
   if (not($order = ("native", "chronological")))
   then concat("Unsupported search order: ", $order)
-  else if ($order eq "chronological" and empty($chronology))
+  else if (ma:invalid-text-list($text))
+  then "text contains an invalid text identifier"
+  else if ($order eq "chronological" and empty($chronology-values))
   then "chronological ordering requires a chronology projection"
   else if (
     $order eq "chronological"
-    and (some $text-id in $chronology satisfies not(matches($text-id, "^_[0-9]+$")))
+    and ma:invalid-text-list($chronology-values)
   )
   then "chronology contains an invalid text identifier"
   else if (
@@ -899,7 +919,7 @@ function ma:validate-search-order(
   then "chronology contains duplicate text identifiers"
   else if (
     $order eq "chronological"
-    and (some $text-id in $undated satisfies not(matches($text-id, "^_[0-9]+$")))
+    and ma:invalid-text-list($undated-values)
   )
   then "undated contains an invalid text identifier"
   else if (
@@ -912,61 +932,62 @@ function ma:validate-search-order(
   else ()
 };
 
-(:~
- : Adds corpus references with no MySQL row to the NULL-date tail, ordered by
- : their numeric text ID. No date is inferred for these references.
- :)
-declare
-    %private
-function ma:effective-chronology(
-    $text-filter as xs:string*,
+declare %private function ma:valid-text-ref($ref as xs:string) as xs:boolean {
+  string-length($ref) le 51 and
+    (matches($ref, "^_[1-9][0-9]*(-[1-9][0-9]*)?$") or exists(ma:legacy-chronology-parent($ref)))
+};
+
+declare %private function ma:invalid-text-list($values as xs:string*) as xs:boolean {
+  some $value in $values satisfies
+    (if ($value eq "") then count($values) gt 1
+     else some $ref in tokenize($value, ",") satisfies not(ma:valid-text-ref(normalize-space($ref))))
+};
+
+(: Keep this compatibility list aligned with models/textidentifier.php. :)
+declare %private function ma:legacy-chronology-parent($ref as xs:string) as xs:string? {
+  if (matches($ref, "^_192-(0|[1-9]|1[012456789]|11a|2[012])$"))
+  then "_192"
+  else ()
+};
+
+declare %private function ma:source-text-ref($word as element(c:w)) as xs:string {
+  string($word/ancestor::c:text[@ref][1]/@ref)
+};
+
+declare %private function ma:sort-text-refs($refs as xs:string*) as xs:string* {
+  for $ref in $refs
+  let $parts := tokenize(substring($ref, 2), "-")
+  let $base := $parts[1]
+  let $suffix := if (exists($parts[2])) then replace($parts[2], "[^0-9].*$", "") else ""
+  order by not(ma:valid-text-ref($ref)), string-length($base), $base,
+      string-length($suffix), $suffix, $ref
+  return $ref
+};
+
+(: Resolve dates once per source. An explicit NULL row takes precedence over
+ : a legacy parent association. Missing sources are merged into the NULL tail. :)
+declare %private function ma:effective-chronology(
+    $sources as xs:string*,
     $chronology as xs:string*,
     $undated as xs:string*
 ) as xs:string* {
-  let $candidate-text-ids :=
-    distinct-values(
-      ma:chronological-candidate-texts($text-filter)/@ref !
-        ma:database-text-id(string(.))
-    )
-  let $missing-metadata-ids := $candidate-text-ids[not(. = $chronology)]
-  let $dated := $chronology[not(. = $undated)]
-  let $null-or-missing := distinct-values(($undated, $missing-metadata-ids))
-  let $ordered-null-or-missing :=
-    for $text-id in $null-or-missing
-    order by xs:integer(substring-after($text-id, "_")) ascending
-    return $text-id
-  return ($dated, $ordered-null-or-missing)
-};
-
-(:~
- : Maps split corpus documents such as _192-11a to their authoritative
- : MySQL parent text ID.
- :)
-declare
-    %private
-function ma:database-text-id($corpus-text-id as xs:string) as xs:string {
-  if (matches($corpus-text-id, "^_[0-9]+-"))
-  then replace($corpus-text-id, "^(_[0-9]+)-.*$", "$1")
-  else $corpus-text-id
-};
-
-(:~
- : Selects corpus text nodes covered by the optional text restriction.
- :)
-declare
-    %private
-function ma:chronological-candidate-texts(
-    $text-filter as xs:string*
-) as element(c:text)* {
-  let $corpus-texts := fn:collection($ma:data-collection-path)//c:text[@ref]
-  return
-    if (empty($text-filter))
-    then $corpus-texts
-    else
-      $corpus-texts[
-        @ref = $text-filter
-        or ma:database-text-id(string(@ref)) = $text-filter
-      ]
+  let $projected := map:merge($chronology ! map:entry(., true()))
+  let $null-keys := map:merge($undated ! map:entry(., true()))
+  let $groups := map:merge(
+    for $source in distinct-values($sources)
+    let $parent := ma:legacy-chronology-parent($source)
+    let $key := if (map:contains($projected, $source)) then $source
+      else if (exists($parent) and map:contains($projected, $parent)) then $parent
+      else ""
+    group by $key
+    return map:entry($key, $source)
+  )
+  return (
+    for $key in $chronology
+    where not(map:contains($null-keys, $key))
+    return ma:sort-text-refs($groups($key)),
+    ma:sort-text-refs((map:get($groups, ""), $undated ! map:get($groups, .)))
+  )
 };
 
 (:~
@@ -979,22 +1000,24 @@ function ma:search-word-chronological(
     $word-form as xs:string?,
     $head-form as xs:string?,
     $text-filter as xs:string*,
-    $chronology as xs:string*
+    $projection as xs:string*,
+    $undated as xs:string*
 ) as element(c:w)* {
-  let $candidate-texts := ma:chronological-candidate-texts($text-filter)
+  let $texts := fn:collection($ma:data-collection-path)//c:text[@ref]
+  let $candidate-texts := if (exists($text-filter)) then $texts[@ref = $text-filter] else $texts
+  let $chronology := ma:effective-chronology($candidate-texts/@ref/string(), $projection, $undated)
   for $batch-number in 1 to xs:integer(ceiling(count($chronology) div 50))
   let $batch := subsequence($chronology, (($batch-number - 1) * 50) + 1, 50)
   let $batch-ranks := map:merge(
     for $text-id at $position in $batch
     return map:entry($text-id, $position)
   )
-  let $batch-texts := $candidate-texts[
-    ma:database-text-id(string(@ref)) = $batch
-  ]
+  let $batch-texts := $candidate-texts[@ref = $batch]
   let $batch-matches := ma:search-word-in-text($word-form, $head-form, $batch-texts)
   return
     for $word in $batch-matches
-    let $word-text-id := ma:database-text-id(string($word/ancestor::c:text[@ref][1]/@ref))
+    let $word-text-id := ma:source-text-ref($word)
+    where map:contains($batch-ranks, $word-text-id)
     stable order by map:get($batch-ranks, $word-text-id)
     return $word
 };
@@ -1091,50 +1114,18 @@ function ma:search-word-results(
 declare
     %private
 function ma:search-word($word-form as xs:string?, $head-form as xs:string?, $text-id as xs:string*) as element(c:w)* {
-  if (fn:exists($word-form) and fn:exists($head-form))
+  if (exists($text-id))
   then
-    if (fn:exists($text-id))
-    then
-      (: 1. Search on word-form and head-form within specific text :)
-      fn:collection($ma:data-collection-path)//c:text[@ref = $text-id]//c:w[
-    	@lemma eq $head-form
-		][
-			ft:query(., $word-form)
-		]
-    
-    else
-      (: 2. Search on word-form and head-form in all text :)
-      fn:collection($ma:data-collection-path)//c:w[
-        @lemma eq $head-form
-      ][
-        ft:query(., $word-form)
-      ]
-  
-  else if(fn:exists($word-form))
+    let $texts := fn:collection($ma:data-collection-path)//c:text[@ref = $text-id]
+    return filter(ma:search-word-in-text($word-form, $head-form, $texts),
+        function($word) { ma:source-text-ref($word) = $text-id })
+  else if (fn:exists($word-form) and fn:exists($head-form))
   then
-    if (fn:exists($text-id))
-    then
-      (: 3. Search on word-form within specific text :)
-      fn:collection($ma:data-collection-path)//c:text[@ref = $text-id]//c:w[
-        ft:query(., $word-form)
-      ]
-
-    else
-      (: 4. Search on word-form within all text :)
-      fn:collection($ma:data-collection-path)//c:w[
-        ft:query(., $word-form)
-      ]
-  
+    fn:collection($ma:data-collection-path)//c:w[@lemma eq $head-form][ft:query(., $word-form)]
+  else if (fn:exists($word-form))
+  then fn:collection($ma:data-collection-path)//c:w[ft:query(., $word-form)]
   else if (fn:exists($head-form))
-  then
-    if (fn:exists($text-id))
-    then
-      (: 5. Search on head-form within specific text :)
-      fn:collection($ma:data-collection-path)//c:text[@ref = $text-id]//c:w[@lemma eq $head-form]
-
-    else
-      (: 6. Search on head-form within all text :)
-      fn:collection($ma:data-collection-path)//c:w[@lemma eq $head-form]
+  then fn:collection($ma:data-collection-path)//c:w[@lemma eq $head-form]
   else
     ()
 };
@@ -1545,7 +1536,7 @@ function ma:collect-post-context-across-lg($word as element(c:w)?, $post-context
  :   /xforms?head-form=bi&text=123,456
  :
  : Each <form> represents the equivalent of the PHP wordform|pos grouping.
- : Optional include-texts summaries return distinct parent text IDs for each
+ : Optional include-texts summaries return distinct source references for each
  : group without serialising individual occurrences or generating context.
  :)
 
@@ -1574,6 +1565,17 @@ function ma:search-xforms-json($head-form as xs:string*, $text as xs:string*, $i
 };
 
 declare
+  %rest:POST("{$body}")
+  %rest:path("/xforms")
+  %rest:consumes("application/xml")
+  %rest:produces("application/json")
+  %output:method("json")
+function ma:search-xforms-post($body as document-node()) {
+  let $request := $body/search
+  return ma:search-xforms-json($request/@head-form/string(), $request/@text/string(), $request/@include-texts/string())
+};
+
+declare
   %private
 function ma:search-xforms(
   $head-form as xs:string*,
@@ -1586,6 +1588,13 @@ function ma:search-xforms(
         <http:response status="{$hsc:bad-request}" message="head-form must be specified"/>
       </rest:response>,
       ma:error-doc("MERR04", "head-form must be specified")
+    )
+  else if (ma:invalid-text-list($text)) then
+    (
+      <rest:response>
+        <http:response status="{$hsc:bad-request}" message="text contains an invalid text identifier"/>
+      </rest:response>,
+      ma:error-doc("MERR04", "text contains an invalid text identifier")
     )
   else
     let $started := util:system-time()
@@ -1609,13 +1618,7 @@ function ma:search-xforms(
         <form word-form="{$word-form}" pos="{$pos}" count="{count($match)}">{
           if ($include-texts)
           then attribute text-ids {
-            string-join(
-              sort(distinct-values(
-                for $word in $match
-                return ma:database-text-id(string($word/ancestor::c:text[@ref][1]/@ref))
-              )),
-              ","
-            )
+            string-join(ma:sort-text-refs(distinct-values($match ! ma:source-text-ref(.)))[. ne ""], ",")
           }
           else ()
         }</form>

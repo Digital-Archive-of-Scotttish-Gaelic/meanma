@@ -22,8 +22,8 @@ class writer
 
   private $_db; //an instance of models\database
 
-	public function __construct($id) {
-		$this->_db = isset($this->_db) ? $this->_db : new database();
+	public function __construct($id, $db = null) {
+		$this->_db = $db ?? new database();
 		$this->_id = $id;
 		if ($this->_id) {
 			$this->_load();   //loads data if there is an existing record

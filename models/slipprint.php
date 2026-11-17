@@ -60,7 +60,7 @@ class slipprint
 			$citationHtml = $citation->getContext()["html"];
 			$translations = $citation ? $citation->getTranslations() : array();
 			$translation = $translations[0];
-			$translationHtml = ($translation) ? $translation->getContent() : "";
+			$translationHtml = ($translation) ? $translation->getContentHtml() : "";
 				//checked
 			$checkmark = "";
 			if ($slip->getStarred()) {

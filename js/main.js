@@ -146,9 +146,8 @@ $(function () {
     var headword = slipLink.data('headword');
     var pos = slipLink.data('pos');
     var id = slipLink.data('id');
-    var filename = slipLink.data('filename');
-    var slipType = filename ? "corpus" : "paper";
-    var textId = filename.split('_')[0];
+    var filename = slipLink.data('filename') || slipLink.data('xml') || '';
+    var slipType = filename ? 'corpus' : 'paper';
     var uri = slipLink.data('uri');
     var date = slipLink.data('date_internal');
     var title = slipLink.data('title');
@@ -156,24 +155,23 @@ $(function () {
     var resultindex = slipLink.data('resultindex');
     var auto_id = slipLink.data('auto_id');
     var body = '';
-    var header = headword;
+    var header = $('<div>').text(headword ?? '').html();
     //write the hidden info needed for slip edit
     $('#slipFilename').val(filename);
     $('#slipId').val(id);
     $('#slipPOS').val(pos);
     $('#auto_id').val(auto_id);
     $('#entryId').val(entryId);
-    $('#slipHeadword').html(headword);
+    $('#slipHeadword').text(headword);
     var canEdit;
     var isOwner;
     var starred;
     //get the slip info from the DB
-    $.getJSON('ajax.php?action=loadSlip&filename='+filename+'&id='+id+'&index='+resultindex+'&auto_id='+auto_id
-      +'&pos='+pos+'&entryId='+entryId, function (data) {
+    $.post('ajax.php?action=loadSlip', {auto_id, index: resultindex}, function (data) {
       if (data.wordClass) {
         var wc = data.wordClass;
         starred = data.starred;
-        type = data.type;
+        slipType = data.type;
         if (wc=='noun') {
           header += ' <em>n.</em>';
         }
@@ -218,7 +216,7 @@ $(function () {
       locked = data.locked;
       owner = data.owner;
       isOwner = data.isOwner;
-    })
+    }, 'json')
       .done(function () {
         modal.find('.modal-title').html(header);
         var slipNumHtml = '';
@@ -291,8 +289,7 @@ $(function () {
     var pos = $('#slipPOS').val();
     var auto_id = $('#auto_id').val();
     var entryId = $('#entryId').val();
-    var url = '?m=collection&a=edit&id=' + auto_id + '&filename=' + filename + '&headword=' + headword + '&entryId=' + entryId;
-    url += '&pos=' + pos + '&wid=' + id;
+    var url = '?' + new URLSearchParams({m: 'collection', a: 'edit', id: auto_id, filename, headword, entryId, pos, wid: id});
     var win = window.open(url, '_blank');
     if (win) {
       //Browser has allowed it to be opened
@@ -325,9 +322,12 @@ $(function () {
   $('.windowClose').on('click', function () {
     window.close();
   });
+});
 
-  $('#savedClose').on('click', function () {
-    saveSlip();
+$(function () {
+  $('#savedClose').on('click', function (event) {
+    event.preventDefault();
+    saveSlip($(this));
   });
 });
 
@@ -340,22 +340,54 @@ function resetSlip() {
   $('#slipNotes').html('');
 }
 
-function saveSlip() {
+function slipEditorValue(id) {
+  var editor = window.CKEDITOR?.instances?.[id];
+  if (editor?.status === 'ready') return editor.getData();
+  var field = $('#' + id);
+  var value = field.val();
+  // Keep stored rich text intact and treat new textarea edits as plain text.
+  return value === field.prop('defaultValue') ? value : $('<div>').text(value).html();
+}
+
+function saveSlip(button) {
+  if (button.prop('disabled')) return;
+
+  var feedback = $('#slipSaveStatus');
+  function showError(message) {
+    feedback.removeClass('text-success').addClass('text-danger').text(message);
+    button.prop('disabled', false);
+  }
+
+  var slipId = $('#slipEditId').val();
+  if (!/^[1-9][0-9]*$/.test(slipId || '')) {
+    showError('This editor has no slip ID. Reopen the slip before saving.');
+    return;
+  }
+
+  button.prop('disabled', true);
+  feedback.removeClass('text-success text-danger').text('Saving…');
+  var reference, notes;
+  try {
+    reference = slipEditorValue('reference');
+    notes = slipEditorValue('slipNotes');
+  } catch (error) {
+    showError('Meanma could not read the reference or notes. Copy any unsaved edits before reloading.');
+    return;
+  }
+
   var slipType = $('#citationContext').attr('data-sliptype');
   var entryId = $('#citationContext').attr('data-entryid');
   var senseId = $('#subsense_id').val();
   var textId = $('#textId').val();
-  var reference = CKEDITOR.instances['reference'].getData();
   var wordform = $('#wordform').val();
   var wordclass = $('#wordClass').val();
   var starred = $('#slipStarred').prop('checked') ? 1 : 0;
   var locked = $('#locked').val();
-  var notes = CKEDITOR.instances['slipNotes'].getData();
   var status = $('#status').val() ? $('#status').val() : 1; //set default status if not defined
-  var data = {action: "saveSlip", filename: $('#slipFilename').text(), id: $('#wordId').text(),
-    auto_id: $('#auto_id').text(), pos: $('#pos').val(), starred: starred, reference: reference,
+  var data = {action: "saveSlip", filename: $('#slipEditFilename').val(), id: $('#slipEditWid').val(),
+    auto_id: slipId, pos: $('#pos').val(), starred: starred, reference: reference,
     notes: notes, slipStatus: status, wordClass: wordclass, wordform: wordform, text_id: textId,
-    locked: locked, text_id: $('#textId').val(), slipType: slipType, entryId: entryId, subsense_id: senseId};
+    locked: locked, slipType: slipType, entryId: entryId, subsense_id: senseId};
   switch (wordclass) {
     case "noun":
       data['gender'] = $('#posGender').val();
@@ -399,14 +431,34 @@ function saveSlip() {
       }
       break;
   }
-  $.post("ajax.php", data, function (response) {
-  })
-    .done(function () {
-      //refresh the parent page to show updated slip info once save is complete
-      window.opener.document.location.reload(true);
-      $('#slipSavedModal').modal();   //show the saved messsage
-      setTimeout(function() {
-        window.close();     //close the edit window
-      }, 2000);
+  $.ajax({url: 'ajax.php', method: 'POST', data: data, global: false})
+    .done(function (response) {
+      if (typeof response !== 'string' || response.trim() !== 'success') {
+        showError('Meanma could not confirm the save. Check the slip before retrying.');
+        return;
+      }
+      feedback.addClass('text-success').text('Slip saved.');
+      try {
+        if (window.opener && !window.opener.closed) {
+          window.opener.location.reload();
+          setTimeout(function () { window.close(); }, 2000);
+          return;
+        }
+      } catch (error) {
+        // The opener may be on another origin. Keep the confirmation visible.
+      }
+      button.prop('disabled', false);
+    })
+    .fail(function (xhr) {
+      var error = xhr.responseJSON?.error;
+      if (xhr.status === 401) {
+        showError('Your session has ended. Copy any unsaved edits before signing in again.');
+      } else if (error === 'invalid_csrf_token') {
+        showError('The save could not be verified. Copy any unsaved edits, then reload the editor.');
+      } else if (!xhr.status) {
+        showError('The connection was interrupted. Check the slip before retrying.');
+      } else {
+        showError(typeof error === 'string' ? error : 'The slip could not be saved. HTTP ' + xhr.status + '.');
+      }
     });
 }

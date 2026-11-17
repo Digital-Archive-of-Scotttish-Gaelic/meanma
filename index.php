@@ -27,12 +27,19 @@ if (in_array($module . ':' . $action, $stateChangingRoutes, true)) {
 	\models\security::requireStateChangingRequest();
 }
 
+if ($module === 'corpus' && $action === 'save' && !\models\users::canEditCorpus()) {
+	http_response_code(403);
+	exit('Access denied');
+}
+
 if ($module === 'users' && !\models\users::checkSuperuserAuth()) {
 	http_response_code(403);
 	exit('Access denied');
 }
 
-if ($module === 'users') {
+$bufferResponse = $module === 'users' || $module === 'corpus'
+	|| (in_array($action, ['add', 'edit'], true) && in_array($module, ['collection', 'slips'], true));
+if ($bufferResponse) {
 	ob_start();
 }
 
@@ -99,6 +106,6 @@ $controller->run($action);
 
 require_once "includes/htmlFooter.php";
 
-if ($module === 'users' && ob_get_level() > 0) {
+if ($bufferResponse && ob_get_level() > 0) {
 	ob_end_flush();
 }

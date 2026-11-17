@@ -29,8 +29,8 @@ SQL;
     $db->exec("DELETE FROM slip_sense WHERE sense_id = :id", array(":id" => $id));
   }
 
-  public static function deletePilesForSlip($slipId) {
-  	$db = new database();
+  public static function deletePilesForSlip($slipId, ?database $db = null) {
+    $db ??= new database();
   	$db->exec("DELETE FROM slip_sense WHERE slip_id = :slipId", array("slipId" => $slipId));
   }
 
@@ -39,6 +39,21 @@ SQL;
 	 * @param $slipId
 	 * @param $pileId
 	 */
+  public static function requireWorkspacePile(mixed $id, database $db, ?string $entryId = null): void {
+    if ((!is_string($id) && !is_int($id)) || !preg_match('/\A[1-9][0-9]*\z/', (string)$id)) {
+      throw new \InvalidArgumentException('Invalid pile identifier.');
+    }
+    $rows = $db->fetchAssoc(
+      'SELECT s.id, s.entry_id FROM sense s JOIN entry e ON e.id = s.entry_id
+       WHERE s.id = ? AND e.group_id = ? FOR UPDATE',
+      [$id, $_SESSION['groupId']]
+    );
+    if (!isset($rows[0]) || (string)$rows[0]['id'] !== (string)$id
+        || ($entryId !== null && (string)$rows[0]['entry_id'] !== $entryId)) {
+      throw new \RuntimeException('Pile not found in this workspace or entry.', 404);
+    }
+  }
+
   public static function saveSlipPile($slipId, $pileId, $db) {
 	  $sql = "INSERT INTO slip_sense VALUES(:slipId, :pileId)";
 	  $db->exec($sql, array(":slipId" => $slipId, ":pileId" => $pileId));

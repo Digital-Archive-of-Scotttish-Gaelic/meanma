@@ -16,7 +16,7 @@ class slow_search
 			$this->_filepathOffset = 16;
 			$this->_path = "../gadelica/xml";
 		}
-		$this->_id = $id ? $id : 0;
+		$this->_id = $id === '0' || $id === 0 ? '0' : textidentifier::requireNumericMetadataId($id);
 		$this->_db = $db;
 	}
 
@@ -46,9 +46,8 @@ class slow_search
 				} else if ($offsetFilename == $filename) {
 					$offsetFilename = "";
 				}
-				$handler = new xmlfilehandler($filename);
-				$xml = simplexml_load_file($this->_path . '/' . $filename);
-				$xml->registerXPathNamespace('dasg', 'https://dasg.ac.uk/corpus/');
+				$handler = new xmlfilehandler($filename, $this->_path);
+				$xml = (new xmlfilehandler($filename, $this->_path, 0))->getXml();
 				$result = $xml->xpath($xpath);
 				foreach ($result as $id) {
 					//check for an offset ID and skip until we reach it if there is one
@@ -80,10 +79,10 @@ class slow_search
 
 	private function getFilenamesFromId() {
 		$sql = <<<SQL
-			SELECT filepath FROM text t WHERE 
-				t.id = :id OR t.id LIKE CONCAT(:id, '-%')
+				SELECT filepath FROM text t WHERE t.id = :id OR t.partOf = :parentId
 SQL;
-		$results = $this->_db->fetch($sql, array(":id" => $this->_id));
+			$results = $this->_db->fetch($sql, array(":id" => $this->_id, ":parentId" => $this->_id));
+		$filepaths = [];
 		foreach ($results as $result) {
 			if (!empty($result["filepath"])) {
 				$filepaths[] = $result["filepath"];

@@ -4,7 +4,7 @@ namespace models;
 
 class emendation
 {
-	public static $types = array("working");
+	public static $types = ["sic", "sc.", ":", "pr.", "MS", "erron. for ...", "Reference", "other"];
 	private $_id, $_type, $_tokenId, $_position, $_content, $_lastUpdated;
 	private $_db;   //an instance of models\database
 	private $_citation;  //an instance of models\citation

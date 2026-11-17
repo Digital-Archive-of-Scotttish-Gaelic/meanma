@@ -2,12 +2,19 @@
 
 namespace models;
 
+use InvalidArgumentException;
 use PDO;
 use RuntimeException;
 
 class xsearch
 {
+    private const GET_TARGET_LIMIT = 6000;
     private ?PDO $database = null;
+
+    public static function exactTextSearchEnabled(): bool
+    {
+        return getenv('MEANMA_EXACT_TEXT_SEARCH') === '1';
+    }
 
     public function __construct($database = null, ...$legacyArguments)
     {
@@ -33,7 +40,19 @@ class xsearch
         $count = 0;
         $total = null;
 
-        $response = $this->_getCurlResponse($params, $func);   //query eXist/Elemental and get the results
+        try {
+            $filter = $params['text'] ?? '';
+            if (!is_string($filter)) {
+                throw new InvalidArgumentException('Invalid corpus text identifier.');
+            }
+            $textIds = textidentifier::filterIds($filter);
+            $exact = self::exactTextSearchEnabled();
+            $legacySingleChild = !$exact && count($textIds) === 1 && str_contains($textIds[0], '-');
+            $response = $this->_getCurlResponse($params, $func, $textIds, $legacySingleChild, $exact);
+        } catch (InvalidArgumentException $exception) {
+            $error = ['error' => $exception->getMessage()];
+            return $func === 'xforms' ? $error : json_encode($error);
+        }
 
         $data = json_decode($response, true);
 
@@ -59,15 +78,15 @@ class xsearch
             }
             try {
                 $projection = [];
-                if ($order === 'chronological' && $forms !== []) {
+                if ($order === 'chronological' && $forms !== [] && !$legacySingleChild) {
                     $database = $this->database ?? (new database())->getDatabaseHandle();
                     if (!$database instanceof PDO) {
                         throw new RuntimeException('Dictionary chronology could not read text metadata');
                     }
-                    $projection = (new searchchronology($database))->projection($params['text'] ?? '');
+                    $projection = (new searchchronology($database, stringMetadataIds: $exact))->projection($filter);
                 }
                 $data['form'] = dictionaryorder::sort($forms, $order, $projection);
-            } catch (RuntimeException $exception) {
+            } catch (RuntimeException | InvalidArgumentException $exception) {
                 return ['error' => $exception->getMessage()];
             }
             return $data;
@@ -164,10 +183,6 @@ class xsearch
                             continue;
                         }
 
-                        if (preg_match('/_(\d+(?:-\d+)?)_/', $word['wid'], $matches)) {
-                            $rows[$i]['textid'] = $matches[1];
-                        }
-
                         if (($word['match'] ?? '') === 'true') {
                             // This is the matched word.
                             $match = true;
@@ -178,6 +193,26 @@ class xsearch
                             $rows[$i]['pos']   = $word['pos'] ?? '';
                             $rows[$i]['lemma'] = $word['lemma'] ?? '';
                             $rows[$i]['id']    = $word['wid'];
+                            if (array_key_exists('text-ref', $result)) {
+                                try {
+                                    if (!is_string($result['text-ref']) || !str_starts_with($result['text-ref'], '_')) {
+                                        throw new InvalidArgumentException();
+                                    }
+                                    $rows[$i]['textid'] = textidentifier::fromCorpusRef($result['text-ref']);
+                                } catch (InvalidArgumentException) {
+                                    return json_encode(['error' => 'Invalid source text reference from the corpus search service']);
+                                }
+                            } elseif ($exact) {
+                                return json_encode(['error' => 'The corpus search service did not supply a source text reference']);
+                            } elseif ($legacySingleChild) {
+                                $rows[$i]['textid'] = $textIds[0]; // The requested document is exact.
+                            } elseif (preg_match('/\A_([^_]+)_/', $word['wid'], $matches)) {
+                                try {
+                                    $rows[$i]['textid'] = textidentifier::fromCorpusRef($matches[1]);
+                                } catch (InvalidArgumentException) {
+                                    // Some legacy WIDs carry no usable text identifier.
+                                }
+                            }
 
                             continue;
                         }
@@ -204,11 +239,11 @@ class xsearch
         ]);
     }
 
-    private function _getCurlResponse($params, $func) {
+    private function _getCurlResponse($params, $func, array $textIds, bool $legacySingleChild, bool $exact) {
 
         $baseUrl = 'http://localhost:8080/exist/restxq/' . $func;          // !! Note the change to 'wordx' here for non-context search !!
-        $mode = ($params['mode'] != 'head-form') ? 'word-form' : 'head-form';
-        $texts = (isset($params['text'])) ? $params['text'] : '';
+        $mode = ($params['mode'] ?? '') !== 'head-form' ? 'word-form' : 'head-form';
+        $texts = implode(',', array_map(static fn(string $id): string => '_' . $id, $textIds));
 
         $start = isset($params['start'])
             ? max(1, (int)$params['start'])
@@ -240,13 +275,17 @@ class xsearch
             $curlData['include-texts'] = 'true';
         }
 
-        if ($func === 'word' && $order === 'chronological') {
+        if ($func === 'word' && $order === 'chronological' && $legacySingleChild) {
+            // A single exact document already has its natural occurrence order.
+            // The installed chronological endpoint would substitute the parent.
+            $curlData['order'] = 'native';
+        } elseif ($func === 'word' && $order === 'chronological') {
             try {
                 $database = $this->database ?? (new database())->getDatabaseHandle();
                 if (!$database instanceof PDO) {
                     throw new RuntimeException('Chronological ordering could not read text metadata');
                 }
-                $projection = (new searchchronology($database))->projection($texts);
+                $projection = (new searchchronology($database, stringMetadataIds: $exact))->projection($texts);
                 $curlData['chronology'] = implode(',', $projection['chronology']);
                 $curlData['undated'] = implode(',', $projection['undated']);
             } catch (RuntimeException $exception) {
@@ -267,8 +306,23 @@ class xsearch
         $curlParams = str_replace('%2C', ',', http_build_query($curlData));
 
         $url = $baseUrl . '?' . $curlParams;
+        $body = null;
+        if ($exact && strlen($url) > self::GET_TARGET_LIMIT) {
+            $writer = new \XMLWriter();
+            $writer->openMemory();
+            $writer->startElement('search');
+            foreach ($curlData as $name => $value) {
+                if (!is_scalar($value)) {
+                    throw new InvalidArgumentException('Invalid corpus search parameter.');
+                }
+                $writer->writeAttribute($name, (string)$value);
+            }
+            $writer->endElement();
+            $body = $writer->outputMemory();
+            $url = $baseUrl;
+        }
 
-        [$response, $status, $error] = $this->sendRequest($url);
+        [$response, $status, $error] = $this->sendRequest($url, $body);
 
         if ($error !== '') {
             return json_encode(['error' => $error]);
@@ -281,11 +335,18 @@ class xsearch
         return $response;
     }
 
-    protected function sendRequest(string $url): array
+    protected function sendRequest(string $url, ?string $body = null): array
     {
         $ch = curl_init();
         curl_setopt($ch, CURLOPT_URL, $url);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        $headers = ['Accept: application/json'];
+        if ($body !== null) {
+            curl_setopt($ch, CURLOPT_POST, true);
+            curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
+            $headers[] = 'Content-Type: application/xml';
+        }
+        curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
         // Optional: handle authentication
         curl_setopt($ch, CURLOPT_USERPWD, EXIST_USER . ":" . EXIST_PASSWORD);
 

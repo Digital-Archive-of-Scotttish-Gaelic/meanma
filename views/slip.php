@@ -22,7 +22,12 @@ class slip
 
   private function _writeEditForm() {
   	$user = models\users::getUser($_SESSION["user"]);
-  	$filename = $this->_slip->getFilename() ? $this->_slip->getFilename() : $_REQUEST["filename"];
+    $filename = models\security::escape($this->_slip->getFilename());
+    $wid = models\security::escape($this->_slip->getWid());
+    $pos = models\security::escape($this->_slip->getPOS());
+    $headword = models\security::escape($this->_slip->getHeadword());
+    $notes = models\security::escape($this->_slip->getNotes());
+    $reference = models\security::escape($this->_slip->getReference());
 	  $locked = $this->_slip->getLocked() ? $this->_slip->getLocked() : 0;
 		$lockedHtml = $user->getSuperuser() ? $this->_getLockedDiv($locked) : '';
 		$lockedHtml = "";   //hide this for now
@@ -62,7 +67,7 @@ HTML;
 	        <div id="morphoSyntactic" class="collapse editSlipSectionContainer show">
 	          <div class="form-group row">
 	            <label class="col-sm-2 col-form-label" for="slipHeadword">Headword:</label>
-	            <input class="col-4 form-control" type="text" id="slipHeadword" name="slipHeadword" value="{$this->_slip->getHeadword()}"> 
+	            <input class="col-4 form-control" type="text" id="slipHeadword" name="slipHeadword" value="{$headword}">
 	          </div>
             {$this->_writePartOfSpeechSelects()}
 				</div> <!-- end morphoSyntactic -->
@@ -75,45 +80,49 @@ HTML;
         </div>
         <div id="notesSection" class="form-group collapse show">
           <label class="form-label" for="slipNotes">Notes:</label>
-          <textarea class="form-control" name="slipNotes" id="slipNotes" rows="3">{$this->_slip->getNotes()}</textarea>
+          <textarea class="form-control" name="slipNotes" id="slipNotes" rows="3">{$notes}</textarea>
           <script>
-            CKEDITOR.replace('slipNotes', {
-              contentsCss: 'https://dasg.ac.uk/meanma/css/ckCSS.css',
-              customConfig: 'https://dasg.ac.uk/meanma/js/ckConfig.js'
-            });
+            if (window.CKEDITOR) {
+              CKEDITOR.replace('slipNotes', {
+                contentsCss: 'https://dasg.ac.uk/meanma/css/ckCSS.css',
+                customConfig: 'https://dasg.ac.uk/meanma/js/ckConfig.js'
+              });
+            }
           </script>
         </div>
         <div id="referenceSection" class="form-group collapse show">
           <label class="form-label" for="reference">Reference:</label>
-          <textarea class="form-control" name="reference" id="reference" rows="2">{$this->_slip->getReference()}</textarea>
+          <textarea class="form-control" name="reference" id="reference" rows="2">{$reference}</textarea>
           <script>
-            CKEDITOR.replace('reference', {
-              contentsCss: 'https://dasg.ac.uk/meanma/css/ckCSS.css',
-              customConfig: 'https://dasg.ac.uk/meanma/js/ckConfig.js',
-              stylesSet : 'my_styles'
-            });
-            //add the small caps option for author names
-            CKEDITOR.stylesSet.add( 'my_styles', [
-              { name: 'small caps', element: 'span', styles: { 'font-variant': 'small-caps' } } 
-						]);
+            if (window.CKEDITOR) {
+              CKEDITOR.replace('reference', {
+                contentsCss: 'https://dasg.ac.uk/meanma/css/ckCSS.css',
+                customConfig: 'https://dasg.ac.uk/meanma/js/ckConfig.js',
+                stylesSet: 'my_styles'
+              });
+              CKEDITOR.stylesSet.add('my_styles', [
+                { name: 'small caps', element: 'span', styles: { 'font-variant': 'small-caps' } }
+              ]);
+            }
           </script>
         </div>
         <div class="form-group">
           <div class="input-group">
-            <input type="hidden" name="filename" value="{$filename}">
-            <input type="hidden" name="id" value="{$_REQUEST["wid"]}">
-            <input type="hidden" id="locked" name="locked" value="{$locked}";
-            <input type="hidden" id="auto_id" name="auto_id" value="{$this->_slip->getId()}">
-            <input type="hidden" id="pos" name="pos" value="{$_REQUEST["pos"]}">
+            <input type="hidden" id="slipEditFilename" name="filename" value="{$filename}">
+            <input type="hidden" id="slipEditWid" name="id" value="{$wid}">
+            <input type="hidden" id="locked" name="locked" value="{$locked}">
+            <input type="hidden" id="slipEditId" name="auto_id" value="{$this->_slip->getId()}">
+            <input type="hidden" id="pos" name="pos" value="{$pos}">
             <input type="hidden" id="textId" name="textId" value="{$this->_slip->getTextId()}">
             <input type="hidden" id="subsense_id" name="subsense_id" value="{$this->_slip->getSenseId()}">
             <input type="hidden" name="action" value="save">
             {$lockedHtml}
             <div class="mx-2">
               <button name="close" class="windowClose btn btn-secondary">cancel</button>
-              <button name="submit" id="savedClose" class="btn btn-primary">save</button>
+              <button type="button" name="submit" id="savedClose" class="btn btn-primary">save</button>
              </div>
           </div>
+          <p id="slipSaveStatus" class="mt-2 mb-0" role="status" aria-live="polite"></p>
         </div>
 				{$this->_writeUpdatedBy()}
 				{$this->_writeCitationEditModal()}
@@ -124,7 +133,6 @@ HTML;
         {$this->_writeEnterTextIdModal()}
 			</div>  <!-- end RHS -->
 		</div> <!-- end container -->
-		{$this->_writeSavedModal()}
 HTML;
     models\pilecategories::writePileModal();
   }
@@ -158,21 +166,6 @@ HTML;
     $html = <<<HTML
         <div>
             <p>Last updated {$time} by {$user->getFirstName()} {$user->getLastName()}</p>
-        </div>
-HTML;
-    return $html;
-  }
-
-  private function _writeSavedModal() {
-    $html = <<<HTML
-        <div id="slipSavedModal" class="modal fade bd-example-modal-sm" tabindex="-1" role="dialog" aria-labelledby="mySmallModalLabel" aria-hidden="true">
-          <div class="modal-dialog modal-sm">
-            <div class="modal-content">
-                <div class="modal-body">
-                    <h2>Slip Saved</h2>
-                </div>
-            </div>
-          </div>
         </div>
 HTML;
     return $html;
@@ -268,7 +261,6 @@ HTML;
                 <div class="modal-body" style="font-size:1.2rem;">
                   <div id="emendationContext"></div>
                 </div>
-                <span data-citationid="" data-entryid="{$this->_slip->getEntryId()}" data-precontextscope="" data-postcontextscope="" id="emendationContext" class="emendationContext">
                 <div class="modal-footer">
 									<button type="button" class="btn btn-secondary" data-dismiss="modal">close</button>
                   <button type="button" id="saveEmendation" data-emendationid="" data-citationid="" class="btn btn-primary invisible">save</button>
@@ -288,7 +280,6 @@ HTML;
                 <div class="modal-body" style="font-size:1.2rem;">
                   <div id="deletionContext"></div>
                 </div>
-                <span id="deletionContext" data-startindex="" class="deletionContext">
                 <div class="modal-footer">
 									<button type="button" class="btn btn-secondary" data-dismiss="modal">close</button>
                   <button type="button" id="saveDeletion" data-deletionid="" data-citationid="" class="btn btn-primary invisible">save</button>
@@ -369,8 +360,8 @@ HTML;
     $label = $_REQUEST["pos"] ? " ({$pos->getLabel()})" : "";
     $html = <<<HTML
         <div>
-            slip ID: <span id="auto_id">{$this->_slip->getId()}</span><br>
-            text ID: <span id="textId">{$this->_slip->getTextId()}</span><br>
+            slip ID: {$this->_slip->getId()}<br>
+            text ID: <span id="slipTextIdDisplay">{$this->_slip->getTextId()}</span><br>
         </div>
 
 				{$this->_writeJavascript()}
@@ -409,7 +400,7 @@ HTML;
     foreach ($relations as $relation) {
     	$optionsHtml[$relation] = '<option value="">----</option>';
     	foreach ($options[$relation] as $option) {
-    		$selected = $option == $props[$relation] ? "selected" : "";
+        $selected = $option === ($props[$relation] ?? '') ? "selected" : "";
     		$optionsHtml[$relation] .= <<<HTML
 					<option value="{$option}" {$selected}>{$option}</option>
 HTML;
@@ -419,22 +410,20 @@ HTML;
 	  $nounPhraseSelectHide = $this->_slip->getWordClass() == "noun phrase" ? "" : "hide";
     $verbSelectHide = $this->_slip->getWordClass() == "verb" ? "" : "hide";
     $prepSelectHide = $this->_slip->getWordClass() == "preposition" ? "" : "hide";
-	  $impVerbSelectHide = $props["mode"] == "imperative" ? "" : "hide";
-	  $finVerbSelectHide = $props["mode"] == "finite" ? "" : "hide";
-    $verbalNounHide = $props["mode"] == "verbal noun" ? "hide" : "";
-    $conjPosPrepHide = $props["prep_mode"] != "conjugated" && $props["prep_mode"] != "possessive" ? "hide" : "";
+    $mode = $props['mode'] ?? '';
+    $impVerbSelectHide = $mode === 'imperative' ? '' : 'hide';
+    $finVerbSelectHide = $mode === 'finite' ? '' : 'hide';
+    $verbalNounHide = $mode === 'verbal noun' ? 'hide' : '';
+    $conjPosPrepHide = in_array($props['prep_mode'] ?? '', ['conjugated', 'possessive'], true) ? '' : 'hide';
     $genderPrepHide = "hide";
     //show/hide gender dropdown
     if ($conjPosPrepHide != "hide") {
-    	$genderPrepHide = ($props["prep_person"] != "third person") || ($props["prep_number"] != "singular") ? "hide" : "";
+      $genderPrepHide = ($props['prep_person'] ?? '') === 'third person' && ($props['prep_number'] ?? '') === 'singular' ? '' : 'hide';
     }
     //adjectives
-    $adjectiveSelectHide = "hide";
-    if ($this->_slip->getWordClass() == "adjective") {
-	    $adjectiveSelectHide = "";
-	    $adjNounTypeHide = ($props["form"] == "attributive") ? "" : "hide";
-	    $adjCaseHide = $adjNounTypeHide;
-    }
+    $adjectiveSelectHide = $this->_slip->getWordClass() === 'adjective' ? '' : 'hide';
+    $adjNounTypeHide = ($props['form'] ?? '') === 'attributive' ? '' : 'hide';
+    $adjCaseHide = $adjNounTypeHide;
     $html .= <<<HTML
         <div>
           <!--h5>Morphological information</h5-->
@@ -756,9 +745,10 @@ HTML;
 			<div><ul id="citationList" style="list-style-type:none;">
 HTML;
     $citations = $this->_citations;
+    $canDelete = models\users::checkSuperuserAuth();
     foreach ($citations as $citation) {
     	$cid = $citation->getId();
-    	$deleteCitHtml = '<a href="#" class="deleteCitation danger float-right" data-cid="' . $cid . '"><small>delete citation</small></a>';
+        $deleteCitHtml = $canDelete ? '<a href="#" class="deleteCitation danger float-right" data-cid="' . $cid . '"><small>delete citation</small></a>' : '';
 	    $transHtml = <<<HTML
 				<span style="text-muted"><a href="#" class="transToggle" data-citationid="{$cid}"><small>show/hide translation(s)</small></a></span>
 				<div id="transContainer_{$cid}" style="display: none;">
@@ -767,11 +757,12 @@ HTML;
     	if ($translations = $citation->getTranslations()) {
 				foreach ($translations as $translation) {
 					$tid = $translation->getId();
-					$deleteTransHtml = '<a href="#" class="deleteTranslation danger float-right" data-tid="' . $tid . '"><small>delete translation</small></a>';
-					$content = strip_tags($translation->getContent(), "<mark><b><strong><><i>");
+					$deleteTransHtml = $canDelete ? '<a href="#" class="deleteTranslation danger float-right" data-tid="' . $tid . '"><small>delete translation</small></a>' : '';
+					$content = $translation->getContentHtml();
+                    $translationType = models\security::escape($translation->getType());
 					$transHtml .= <<<HTML
 						<li class="translationContainer_{$tid}">
-							<span id="trans_{$tid}">{$content}</span> <em><span id="transType_{$tid}">({$translation->getType()})</span></em>&nbsp;
+							<span id="trans_{$tid}">{$content}</span> <em><span id="transType_{$tid}">({$translationType})</span></em>&nbsp;
               <a href="#" id="editTrans_{$tid}" class="editTrans" data-translationid="{$tid}">edit</a>
               {$deleteTransHtml}
 						</li>
@@ -785,9 +776,8 @@ HTML;
 					</div>
 				</div>  <!-- close the transContainer -->
 HTML;
-    	$citationString = ($this->_slip->getType() == "corpus")
-		    ? $citation->getContext()["html"]
-		    : $citation->getPreContextString() . ' <mark class="hi">' . $this->_slip->getWordform() . '</mark> ' . $citation->getPostContextString();
+        $citationString = $citation->getContext()["html"];
+        $citationType = models\security::escape($citation->getType());
 
 			$html .= <<<HTML
 				<li class="citationContainer_{$cid}" style="border-top: 1px solid gray;">
@@ -796,7 +786,7 @@ HTML;
 					</span>
 					<em>
 						<span id="citationType_{$citation->getId()}">
-							({$citation->getType()})
+							({$citationType})
 						</span>
 					</em>
 					<a href="#" class="editCitation" data-citationid="{$citation->getId()}" data-toggle="modal" data-target="#citationEditModal"><small>context</small></a>
@@ -819,9 +809,23 @@ HTML;
   }
 
   private function _writeJavascript() {
+    $mayDelete = models\users::checkSuperuserAuth() ? 'true' : 'false';
+    $jsonFlags = JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_INVALID_UTF8_SUBSTITUTE;
+    $filenameJson = json_encode($this->_slip->getFilename() ?? '', $jsonFlags);
+    $headwordJson = json_encode($this->_slip->getHeadword() ?? '', $jsonFlags);
+    $wordclassJson = json_encode($this->_slip->getWordClass() ?? '', $jsonFlags);
+    $filenameParam = rawurlencode($this->_slip->getFilename() ?? '');
+    $posParam = rawurlencode($this->_slip->getPOS() ?? '');
     $html = <<<HTML
         <script>  
-          $(function () {      
+          $(function () {
+            const canDeleteCitationRecords = {$mayDelete};
+
+            function citationRequestFailed(xhr) {
+              if (xhr.status !== 401 && xhr.responseJSON?.error !== 'invalid_csrf_token') {
+                alert(xhr.responseJSON?.error || 'The citation changes could not be saved.');
+              }
+            }
             
             //demand a Text ID if none is found 
             if ($('#textId').val() == '') {
@@ -852,8 +856,8 @@ HTML;
                 return;
               }  
               let cid = $(this).attr('data-cid');
-              $('.citationContainer_'+cid).remove();
-              $.ajax('ajax.php?action=deleteCitation&id='+cid);
+              $.ajax('ajax.php?action=deleteCitation&id='+cid)
+                .done(() => $('.citationContainer_'+cid).remove()).fail(citationRequestFailed);
             });
             
             //delete translation
@@ -862,8 +866,8 @@ HTML;
                 return;
               }  
               let tid = $(this).attr('data-tid');
-              $('.translationContainer_'+tid).remove();
-              $.ajax('ajax.php?action=deleteTranslation&id='+tid);
+              $.ajax('ajax.php?action=deleteTranslation&id='+tid)
+                .done(() => $('.translationContainer_'+tid).remove()).fail(citationRequestFailed);
             });
             
             //save text ID for slip
@@ -875,12 +879,21 @@ HTML;
                 return;
               }
               let slipId = $(this).attr('data-slipid');
-              $.getJSON('ajax.php?action=addTextIdToSlip&slipId='+slipId+'&textId='+textId, function (data){
-                console.log('success');
+              $.ajax({
+                url: 'ajax.php?action=addTextIdToSlip',
+                method: 'POST',
+                dataType: 'json',
+                data: {slipId, textId}
               })
               .done(function () {
                 $('#textId').val(textId);
+                $('#slipTextIdDisplay').text(textId);
                 $('#enterTextIdModal').modal('hide'); 
+              })
+              .fail(function (xhr) {
+                if (xhr.status === 400 || xhr.status === 404 || xhr.status === 409 || xhr.status === 500) {
+                  alert(xhr.responseJSON?.error || 'The text assignment could not be saved.');
+                }
               });
             });
             
@@ -915,7 +928,7 @@ HTML;
                   CKEDITOR.instances["postContextString"].setData(data.postContextString); 
                 }
                 $('#citationType').val(data.type);
-              });
+              }).fail(citationRequestFailed);
             });
             
             //populate deletion modal on button click.
@@ -950,36 +963,22 @@ HTML;
               $('#deletionContext').attr('data-startindex', index);
               $('#deletionContext').attr('data-starttokenid', tokenIdStart);
               let cid = $('#deletionContext').attr('data-citationid');
-              $('#'+tokenIdStart + '> .collocateLink').addClass('deletionStart'); //mark the deletion start-point for the user
               $.getJSON('ajax.php?action=createDeletion&cid='+cid+'&tid='+tokenIdStart)
               .done(function(data) {
+                $('#'+tokenIdStart + '> .collocateLink').addClass('deletionStart');
                 $('.new-deletion').addClass('disabled');
                 $('.end-deletion').removeClass('disabled');
-                let deletionId = data.id;                
-                $('#saveDeletion').attr('data-deletionid', deletionId); //store for recall on select deletion end
-              });    
+                let deletionId = data.id;
+                $('#saveDeletion').attr('data-deletionid', deletionId);
+              }).fail(citationRequestFailed);
             }); 
             
             //save the deletion on click of end point
             $(document).on('click', '.end-deletion', function () {
-              var startId = ''; //only used to swap start/end point if need be
               let deletionId = $('#saveDeletion').attr('data-deletionid');
-              let tokenIdEnd = $(this).closest('.deletion-select').attr('id');            
+              let tokenIdEnd = $(this).closest('.deletion-select').attr('id');
               let cid = $('#deletionContext').attr('data-citationid');
-              let index = $(this).attr('data-index');
-              let startIndex = $('#deletionContext').attr('data-startindex');
-              //
-              /* Following commented out for now as it introduced a bug when adding an ellipsis to certain
-                  citations. (The system could incorrectly identify an end index as being less than a start index.) 
-                  Will reexamine. SB 
-              //
-              //check if the end of the deletion is before the start
-              /*if (index < startIndex) {
-                //it is, so swap the start and end tokenIds in the database
-                startId = tokenIdEnd;
-                tokenIdEnd = $('#deletionContext').attr('data-starttokenid');
-              }*/
-              $.getJSON('ajax.php?action=updateDeletion&id='+deletionId+'&tid='+tokenIdEnd+'&startId='+startId)
+              $.getJSON('ajax.php?action=updateDeletion&id='+deletionId+'&tid='+tokenIdEnd)
               .done(function() {
                 $('.new-deletion').removeClass('disabled');
                 $('.end-deletion').addClass('disabled');
@@ -988,7 +987,7 @@ HTML;
 	              .done(function(data) {
 	                 $('#deletionContext').html(data.context['html']);
 	              });
-              });
+              }).fail(citationRequestFailed);
             });
             
             //delete a deletion
@@ -1050,10 +1049,10 @@ HTML;
                 case "after":
                   $('#'+tokenId).after(addDropdownHtml(type, emendationId));
                   break;
-              } 
-              });    
-            }); 
-            
+              }
+              }).fail(citationRequestFailed);
+            });
+
             function addDropdownHtml(type, emendationId) {
               let text = '[' + type + ']';
               var html = '<div id="emendation_'+emendationId+'" class="dropdown show d-inline emendation-action">';
@@ -1090,80 +1089,65 @@ HTML;
               let parts = id.split('_');
               let emendationId = parts[1];
               let type = $('#dropdown_'+emendationId).attr('data-type');  //get the type from the <a> tag
-              $('#dropdown_'+emendationId).attr('data-content', content); //store the content in the <a> tag
-              
-              console.log('type : ' + type);
-              
-              let displayType = (type == "other") ? '' : type + ' ';
-              
-              console.log('displayType : ' + displayType );
-              
-              let displayedText = (content) ? '[' + displayType + content + ']' : '[' + type + ']'; 
-              
-              
-              console.log(displayedText);
-              
-              $.ajax('ajax.php?action=updateEmendation&id='+emendationId+'&content='+content);          
-              //hide the input field container
-              $('#edit_emendation_'+emendationId).removeClass('inline-block');
-              $('#edit_emendation_'+emendationId).addClass('hide');
-              //update the displayed text in dropdown's <a> tag
-              $('#emendation_'+emendationId+' > a').text(displayedText);
-              //show the dropdown
-              $('#emendation_'+emendationId).addClass('show d-inline');
-              $('#emendation_'+emendationId).show();
+              let displayType = type === 'other' ? '' : type + ' ';
+              let displayedText = content ? '[' + displayType + content + ']' : '[' + type + ']';
+              $.ajax({url: 'ajax.php', method: 'POST', data: {
+                action: 'updateEmendation', id: emendationId, content: content
+              }}).done(function () {
+                $('#dropdown_'+emendationId).attr('data-content', content).text(displayedText);
+                $('#edit_emendation_'+emendationId).removeClass('inline-block').addClass('hide');
+                $('#emendation_'+emendationId).addClass('show d-inline').show();
+              }).fail(citationRequestFailed);
             });
-            
+
             //delete an emendation
             $(document).on('click', '.delete-emendation', function() {
               if (confirm('Are you sure you want to delete this emendation?')) {
                 let id = $(this).attr('data-id');
-                $.ajax('ajax.php?action=deleteEmendation&id='+id);
-                $('#emendation_'+id).remove();
+                $.ajax('ajax.php?action=deleteEmendation&id='+id)
+                  .done(() => $('#emendation_'+id+', #edit_emendation_'+id).remove()).fail(citationRequestFailed);
               }
             });
             
             //save the citation from the modal
             $('#saveCitation').on('click', function() {
-              let context = $('#citationContext');
-              let slipType = context.attr('data-sliptype');
-              var html, preContextString, postContextString;
-              var preScope = 0;
-              var postScope = 0;
-              if (slipType == 'corpus') {             //corpus slip
-	              html = context.html();
-	              preScope = context.attr('data-precontextscope');
-	              postScope = context.attr('data-postcontextscope');
-              } else {                                                    //paper slip
-                preContextString = CKEDITOR.instances['preContextString'].getData();
-                postContextString = CKEDITOR.instances['postContextString'].getData();
-                html = preContextString + ' <mark class="hi">' + $('#wordform').val() + '</mark> ' + postContextString;
+              const button = $(this);
+              const context = $('#citationContext');
+              const isCorpus = context.attr('data-sliptype') === 'corpus';
+              const previousId = context.attr('data-citationid');
+              const data = {
+                action: previousId === '-1' ? 'createCitation' : 'saveCitation',
+                slipId: {$this->_slip->getId()},
+                type: $('#citationType').val(),
+                preScope: isCorpus ? context.attr('data-precontextscope') : 0,
+                postScope: isCorpus ? context.attr('data-postcontextscope') : 0,
+                preContextString: isCorpus ? '' : CKEDITOR.instances.preContextString.getData(),
+                postContextString: isCorpus ? '' : CKEDITOR.instances.postContextString.getData()
+              };
+              if (previousId !== '-1') {
+                data.id = previousId;
               }
-              let cid = context.attr('data-citationid');           
-              let type = $('#citationType').val();     
-              var url = 'ajax.php?action=saveCitation&id='+cid+'&preScope='+preScope+'&postScope='+postScope+'&type='+type;
-              url += '&slipType='+slipType;
-              $.ajax({
-                method: "post",
-                url: url,
-                data: {
-                  preContextString: preContextString,
-                  postContextString: postContextString
-                }
-              })
-              .done(function (data) {
+              button.prop('disabled', true);
+              $.ajax({url: 'ajax.php', method: 'POST', dataType: 'json', data: data})
+              .done(function (saved) {
+                const cid = saved.id;
+                const html = saved.context.html;
+                const type = saved.type;
                 //check if citation is already in list
                 if ($('#citation_'+cid).length) {   //citation exists so update it 
                   $('#citation_'+cid).html(html);
-                  $('#citationType_'+cid).html('('+type+')');
+                  $('#citationType_'+cid).text('('+type+')');
                 } else {                           //citation does not yet exist so add it                 
                     var citHtml = '<li class="citationContainer_'+cid+'" style="border-top: 1px solid gray;"><span id="citation_'+cid+'">'+html+'</span>';
                     citHtml += '<em><span id="citationType_'+cid+'">&nbsp;('+type+')&nbsp;</span></em>';
                     citHtml += '<a href="#" class="editCitation" data-citationid="'+cid+'" data-toggle="modal" data-target="#citationEditModal"><small>context </small></a>';
-                    citHtml += '<a href="#" class="editEmendation" data-citationid="'+cid+'" data-toggle="modal" data-target="#emendationModal"><small> insertions </small></a>';
+                    if (isCorpus) {
+                      citHtml += '<a href="#" class="editEmendation" data-citationid="'+cid+'" data-toggle="modal" data-target="#emendationModal"><small> insertions </small></a>';
                     citHtml += '<a href="#" class="editDeletion" data-citationid="'+cid+'" data-toggle="modal" data-target="#deletionModal"><small> ellipses </small></a>';
-                    citHtml += '<a href="#" class="deleteCitation danger float-right" data-cid="'+cid+'"><small>delete citation</small></a>';
-                    // delete code here
+                    }
+                    if (canDeleteCitationRecords) {
+                      citHtml += '<a href="#" class="deleteCitation danger float-right" data-cid="'+cid+'"><small>delete citation</small></a>';
+                    }
                     citHtml += '</li><li class="citationContainer_'+cid+'">';
                     citHtml += '<span style="text-muted"><a href="#" class="transToggle" data-citationid="'+cid+'"><small>show/hide translation(s)</small></a></span>';
 										citHtml += '<div id="transContainer_'+cid+'" style="display: none;">';
@@ -1173,27 +1157,46 @@ HTML;
                     $('#citationList').append(citHtml);
                 }     
                 $('#citationEditModal').modal('hide');
-              });
+              }).fail(citationRequestFailed).always(() => button.prop('disabled', false));
             });
                     
             //add translation
-            $(document).on('click', '.addTranslationLink', function () {
-              let citationId = $(this).attr('data-citationid');
-              $.getJSON('ajax.php?action=createTranslation&citationId='+citationId)
-              .done(function(data) {
+            $(document).on('click', '.addTranslationLink', function (event) {
+              event.preventDefault();
+              const link = $(this);
+              if (link.data('translationCreating')) {
+                return;
+              }
+              const citationId = link.attr('data-citationid');
+              const token = link.data('translationToken') || Array.from(
+                crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')
+              ).join('');
+              link.data('translationToken', token).data('translationCreating', true);
+              $.ajax({
+                url: 'ajax.php?action=createTranslation&citationId=' + encodeURIComponent(citationId),
+                method: 'POST',
+                dataType: 'json',
+                data: {creationToken: token}
+              }).done(function (data) {
                 $('#saveTranslation').attr('data-citationid', citationId);
                 $('#saveTranslation').attr('data-translationid', data.id);
-                //append a placeholder to the citation's translation list 
-                var html = '<li class="translationContainer_'+data.id+'"><span id="trans_'+data.id+'"></span> <em><span id="transType_'+data.id+'"></span></em>&nbsp;';
-                html += '<a href="#" id="editTrans_'+data.id+'" class="editTrans" data-translationid="'+data.id+'">edit</a>';
-                html += '<a href="#" class="deleteTranslation danger float-right" data-tid="'+data.id+'"><small>delete translation</small></a>';
-                $('#transList_'+citationId).append(html);
-                CKEDITOR.instances.citationTranslation.setData(''); //clear the translation content for new empty translation
-								$('#translationEditModal').modal('show');
-								return false;
-							});
+                if (!$('#trans_'+data.id).length) {
+                  let html = '<li class="translationContainer_'+data.id+'"><span id="trans_'+data.id+'"></span> <em><span id="transType_'+data.id+'"></span></em>&nbsp;';
+                  html += '<a href="#" id="editTrans_'+data.id+'" class="editTrans" data-translationid="'+data.id+'">edit</a>';
+                  if (canDeleteCitationRecords) {
+                    html += '<a href="#" class="deleteTranslation danger float-right" data-tid="'+data.id+'"><small>delete translation</small></a>';
+                  }
+                  $('#transList_'+citationId).append(html);
+                }
+                $('#trans_'+data.id).html(data.content);
+                $('#transType_'+data.id).text('('+data.type+')');
+                CKEDITOR.instances.citationTranslation.setData(data.content);
+                $('#translationType').val(data.type);
+                $('#translationEditModal').modal('show');
+                link.removeData('translationToken');
+              }).fail(citationRequestFailed).always(() => link.removeData('translationCreating'));
             });
-          
+
             $(document).on('click', '.editTrans', function () {
               let tid = $(this).attr('data-translationid');  
               $.getJSON('ajax.php?action=loadTranslation&id='+tid)
@@ -1215,14 +1218,10 @@ HTML;
               let translationId = $(this).attr('data-translationid');
               let content = CKEDITOR.instances.citationTranslation.getData();
               let type = $('#translationType').val();
-              //update the translation info in the slip edit list
-              $('#trans_'+translationId).html(content);
-              $('#transType_'+translationId).html('('+type+')');
-              $('#translationEditModal').modal('hide');
-              //update the database 
               let params = {
                 url: 'ajax.php',
                 method: 'post',
+                dataType: 'json',
                 data: {
                   action: 'saveTranslation',
                   citationId: citationId,
@@ -1231,7 +1230,11 @@ HTML;
 	                type: type
                 }
               };
-              $.ajax(params);
+              $.ajax(params).done(function (saved) {
+                $('#trans_'+translationId).html(saved.content);
+                $('#transType_'+translationId).text('('+saved.type+')');
+                $('#translationEditModal').modal('hide');
+              }).fail(citationRequestFailed);
             });
             
             //load translation
@@ -1301,7 +1304,7 @@ HTML;
 		        //reset the context
 		        $('#resetContext').on('click', function () {
               let slipId = {$this->_slip->getId()}
-              let filename = '{$this->_slip->getFilename()}';
+              let filename = {$filenameJson};
               let id = '{$this->_slip->getWid()}';
               let type = $('#citationType').val();
               var preScope = {$this->_slip->getScopeDefault()};
@@ -1352,7 +1355,7 @@ HTML;
             $('.collocateLink').on('click', function () {
               $('.dropdown-item').removeClass('disabled');  //clear any previous entries
               var wordId = $(this).parent().attr('data-wordid');
-              var filename = '{$this->_slip->getFilename()}';
+              var filename = encodeURIComponent({$filenameJson});
               var url = 'ajax.php?action=getGrammarInfo&id='+wordId+'&filename='+filename;
               $.getJSON(url, function(data) {
                 $('.collocateHeadword').text(data.lemma);
@@ -1369,7 +1372,7 @@ HTML;
             $('.collocateGrammar').on('click', function () {
               var wordId = $(this).parents('div.collocate').attr('data-wordid');
               $(this).parent().siblings('.collocateLink').addClass('existingCollocate');
-              var filename = '{$this->_slip->getFilename()}';
+              var filename = encodeURIComponent({$filenameJson});
               var headwordId = $('.slipWordInContext').attr('data-headwordid');
               var slipId = '{$this->_slip->getId()}';
               var url = 'ajax.php?action=saveLemmaGrammar&id='+wordId+'&filename='+filename;
@@ -1431,8 +1434,8 @@ HTML;
              */
             $('#wordClass,#slipHeadword').on('change', function() {
               let check = confirm('Changing the headword and/or wordclass will remove any senses. Are you sure you want to proceed?');
-              let previousHeadword = "{$this->_slip->getHeadword()}";
-              let previousWordclass = "{$this->_slip->getWordClass()}";        
+              let previousHeadword = {$headwordJson};
+              let previousWordclass = {$wordclassJson};
               if (!check) {
                 $('#slipHeadword').val(previousHeadword)
                 $('#wordClass').val(previousWordclass);
@@ -1495,9 +1498,9 @@ HTML;
               $('#pileCategorySelect').append('<option data-category="">-- select a category --</option>');
               var url = 'ajax.php?action=getPileCategoriesForNewWordclass';
               url += '&slipType={$this->_slip->getType()}&entryId={$this->_slip->getEntryId()}';
-              url += '&filename={$this->_slip->getFilename()}&id={$this->_slip->getWid()}&auto_id={$this->_slip->getId()}';
-              url += '&text_id={$this->_slip->getTextId()}';
-              url += '&pos={$this->_slip->getPOS()}&headword=' + headword + '&wordclass=' + wordclass;
+              url += '&filename={$filenameParam}&id={$this->_slip->getWid()}&auto_id={$this->_slip->getId()}';
+              url += '&text_id=' + encodeURIComponent($('#textId').val());
+              url += '&pos={$posParam}&headword=' + encodeURIComponent(headword) + '&wordclass=' + encodeURIComponent(wordclass);
 							var entryId;              
               $.getJSON(url, function (data) { 
                   entryId = data.entryId;

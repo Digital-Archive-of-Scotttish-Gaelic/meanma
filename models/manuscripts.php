@@ -25,11 +25,15 @@ SQL;
 
 	public static function getMSById($id) {
 		$db = new database();
+		$id = textidentifier::forMetadata($id, $db->getDatabaseHandle());
 		$sql = <<<SQL
 			SELECT * FROM text 
 				WHERE id = :textId
 SQL;
 		$result = $db->fetch($sql, array(":textId"=>$id));
+		if (!$result || (string)$result[0]['id'] !== $id) {
+			throw new \RuntimeException('Text metadata not found.', 404);
+		}
 		$ms = new manuscript($id);
 		$ms->setTitle($result[0]["title"]);
 		$ms->setFilename($result[0]["filepath"]);

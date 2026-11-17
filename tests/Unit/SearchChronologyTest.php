@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit;
 
+use InvalidArgumentException;
 use models\searchchronology;
 use PDO;
 use PHPUnit\Framework\TestCase;
@@ -52,7 +53,7 @@ final class SearchChronologyTest extends TestCase
         $this->insertText(1, '1900.0');
 
         self::assertSame(
-            [1],
+            ['1'],
             searchchronology::databaseIdsFromTextFilter('_1,1,_1')
         );
     }
@@ -119,10 +120,46 @@ final class SearchChronologyTest extends TestCase
 
     public function testInvalidTextIdentifierFailsClosed(): void
     {
-        $this->expectException(RuntimeException::class);
+        $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('Invalid corpus text identifier');
 
         searchchronology::databaseIdsFromTextFilter('_1,not-an-id');
+    }
+
+    public function testCurrentProjectionRejectsMixedIdsBeforeFetchingParentDates(): void
+    {
+        $this->insertText(268, '1800.0');
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionCode(409);
+        (new searchchronology($this->database))->projection('_268,_268-1');
+    }
+
+    public function testFutureProjectionUsesNaturalTiesAndIndependentNullDates(): void
+    {
+        $db = new PDO('sqlite::memory:');
+        $db->exec('CREATE TABLE text (id TEXT PRIMARY KEY, date NUMERIC NULL)');
+        $db->exec("INSERT INTO text VALUES ('268-10',NULL),('268-2',NULL),('268-1',1800.5),('268',1800.5),('10',1800),('9',1800)");
+        $chronology = new searchchronology($db, stringMetadataIds: true);
+        self::assertSame([
+            'chronology' => ['_9', '_10', '_268', '_268-1', '_268-2', '_268-10'],
+            'undated' => ['_268-2', '_268-10'],
+        ], $chronology->projection());
+        self::assertSame([
+            'chronology' => ['_268-1', '_268-2', '_268-3', '_268-10'],
+            'undated' => ['_268-2', '_268-3', '_268-10'],
+        ], $chronology->projection('_268-10,_268-3,_268-2,_268-1'));
+    }
+
+    public function testLegacyAliasCanUseParentDateOnlyWithoutAnExactRow(): void
+    {
+        $db = new PDO('sqlite::memory:');
+        $db->exec('CREATE TABLE text (id TEXT PRIMARY KEY, date NUMERIC NULL)');
+        $db->exec("INSERT INTO text VALUES ('192',1600.5),('192-1',NULL)");
+        $chronology = new searchchronology($db, stringMetadataIds: true);
+        self::assertSame(
+            ['chronology' => ['_192', '_192-1', '_268-1'], 'undated' => ['_192-1', '_268-1']],
+            $chronology->projection('_192-11a,_192-1,_268-1')
+        );
     }
 
     private function insertText(int $id, ?string $date): void

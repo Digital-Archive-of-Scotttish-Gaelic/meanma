@@ -10,6 +10,8 @@ class security
         'loadSlip',
         'loadCitation',
         'saveCitation',
+        'createCitation',
+        'attachCitation',
         'deleteCitation',
         'createTranslation',
         'saveTranslation',

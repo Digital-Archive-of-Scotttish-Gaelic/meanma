@@ -107,8 +107,7 @@ SQL;
   private function _getNames() {
     $oot = [];
     foreach ($this->_filepaths as $nextFilepath) {
-      $xml = simplexml_load_file('../xml/' . $nextFilepath);
-      $xml->registerXPathNamespace('dasg', 'https://dasg.ac.uk/corpus/');
+      $xml = (new xmlfilehandler($nextFilepath, '../xml'))->getXml();
       $results = $xml->xpath('//dasg:n');
       foreach ($results as $nextResult) {
         $oot[] = $nextResult->asXML();

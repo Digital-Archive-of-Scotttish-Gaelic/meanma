@@ -275,7 +275,7 @@ SQL;
 					$translations = $citation->getTranslations();
 					$translationHtml = "";
 					if (!empty($translations[0])) {
-						$translation = $translations[0]->getContent();
+						$translation = $translations[0]->getContentHtml();
 						$translationHtml = <<<HTML
 					<tr>
 						<td><small class="text-muted">{$translation}</small></td>

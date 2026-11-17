@@ -2,22 +2,56 @@
 
 namespace models;
 
+use InvalidArgumentException;
+use RuntimeException;
+
 class xmlfilehandler
 {
 
   private $_filename; //the filepath of the XML document
+  private string $_path;
 	private $_xml;  //SimpleXMLElement: content of the XML document
 
 	private $_collocateIds; //
 	private $_preScope; //int : the number of tokens in the pre context
 	private $_postScope;  //int: the number of tokens in the post context
 
-  public function __construct($filename, $inputFilepath = INPUT_FILEPATH) {
-  	if ($filename != $this->_filename) {  //check if the file has already been loaded
-  		$this->_filename = $filename;
-  		$this->_xml = simplexml_load_file($inputFilepath . $this->_filename, null, LIBXML_NOBLANKS);
-        $this->_xml->registerXPathNamespace('dasg','https://dasg.ac.uk/corpus/');
-	  }
+  public function __construct($filename, $inputFilepath = null, int $xmlOptions = LIBXML_NOBLANKS) {
+    $this->_filename = self::validateRelativePath($filename);
+    $inputFilepath ??= getenv('MEANMA_CORPUS_XML_ROOT') ?: INPUT_FILEPATH;
+    $root = realpath($inputFilepath);
+    $path = $root === false ? false : realpath($root . DIRECTORY_SEPARATOR . $this->_filename);
+    if ($path === false || !is_file($path)) {
+      throw new RuntimeException('Corpus XML file not found.', 404);
+    }
+    if (!str_starts_with($path, $root . DIRECTORY_SEPARATOR)) {
+      throw new InvalidArgumentException('Invalid corpus XML path.');
+    }
+    $this->_path = $path;
+    $this->_xml = @simplexml_load_file($path, null, $xmlOptions | LIBXML_NONET);
+    if ($this->_xml === false) {
+      throw new RuntimeException('Corpus XML file could not be read.', 404);
+    }
+    $this->_xml->registerXPathNamespace('dasg', 'https://dasg.ac.uk/corpus/');
+  }
+
+  public static function validateRelativePath(mixed $value): string {
+    if (!is_string($value) || !preg_match('~\A[^\\\\:\x00-\x1F\x7F]+\.xml\z~i', $value)
+        || array_intersect(explode('/', $value), ['', '.', '..'])) {
+      throw new InvalidArgumentException('Invalid corpus XML path.');
+    }
+    return $value;
+  }
+
+  public static function validateWordId(mixed $id): string {
+    if (!is_string($id) || !preg_match('/\A[A-Za-z0-9_.:-]{1,255}\z/', $id)) {
+      throw new InvalidArgumentException('Invalid corpus word identifier.');
+    }
+    return $id;
+  }
+
+  public function getPath(): string {
+    return $this->_path;
   }
 
   public function getXml() {
@@ -31,7 +65,7 @@ class xmlfilehandler
   public function getUri() {
     $xpath = '/dasg:text/@ref';
     $out = $this->_xml->xpath($xpath);
-    return (string)$out[0];
+    return (string)($out[0] ?? '');
   }
 
 	/**
@@ -59,8 +93,11 @@ class xmlfilehandler
 	 *  [postlimit] : int : if end of context is end of "document" will return the number of tokens in post context
 	 *        used for +/- buttons in slip edit form ALSO used for [reset context]
 	 */
-	public function getContext($id, $preScope = 20, $postScope = 20, $emendations = null, $tagContext = false, $edit = 0, $deletions = null) {
+	public function getContext($id, $preScope = 20, $postScope = 20, $emendations = null, $tagContext = false, $edit = 0, $deletions = null, bool $includeAnnotationTokens = false) {
+		$id = self::validateWordId($id instanceof \SimpleXMLElement ? (string)$id : $id);
 
+		$emendations ??= [];
+		$deletions ??= [];
 		$this->_preScope = $preScope;
 		$this->_postScope = $postScope;
 		$context = array();
@@ -91,15 +128,22 @@ class xmlfilehandler
 		$xpath = <<<XPATH
 			//dasg:w[@wid='{$id}']/ancestor::*[name()='p' or name()='lg' or name()='h' or name()='list']
 XPATH;
-		$subXML = $this->_xml->xpath($xpath)[0];
-		$subXMLString = $subXML->asXML();
+		$subXML = $this->_xml->xpath($xpath)[0] ?? null;
+		if ($subXML === null) {
+			throw new RuntimeException('Corpus word context not found.', 404);
+		}
+		$source = (string)($this->_xml->xpath("//dasg:w[@wid='{$id}']/ancestor::dasg:text[1]/@ref")[0] ?? '');
+        $containerSource = (string)($subXML->xpath('ancestor::*[local-name()="text"][1]/@ref')[0] ?? '');
+        $allowedTokens = ['word_0'];
+        $subXMLString = $subXML->asXML();
 		//following line to replace verse lines with slashes
 		$subXMLString = str_replace("</l><l>", '<pc join="none">/</pc>', $subXMLString);
-		$subXML = new \SimpleXMLElement($subXMLString);
+		$subXML = new \SimpleXMLElement($subXMLString, LIBXML_NONET);
 		$xpath = <<<XPATH
 			//w[@wid='{$id}']/preceding::*[(name()='w' and not(descendant::w)) or name()='pc' or name()='o']
 XPATH;
 		$words = $subXML->xpath($xpath);
+		$deleted = false;
 		/* preContext processing */
 		$context["pre"] = array("output" => "");
 		if ($preScope) {
@@ -114,16 +158,22 @@ XPATH;
 			if (count($limitCheck) != count($pre) + 1) {
 				$context["prelimit"] = count($pre);
 			}
-			//		$context["pre"] = $simple ? $pre
-			//			: $this->_normalisePunctuation($pre, false, $tagContext, $section = "pre");
-			$context["pre"] = $this->_normalisePunctuation($pre, $emendations, $tagContext, "pre", $edit, $deletions);
+			$context["pre"] = $this->_normalisePunctuation($pre, $emendations, $tagContext, "pre", $deleted, $edit, $deletions);
+            if ($includeAnnotationTokens) {
+                foreach ($pre as $i => $token) {
+                    $annotationTokens['pre_' . (count($pre) - $i)] = self::tokenSource($token, $containerSource) === $source;
+                }
+            }
 		}
 		/* - end pre context processing - */
+        if ($includeAnnotationTokens) {
+            $annotationTokens['word_0'] = true;
+        }
 		$xpath = "//dasg:w[@wid='{$id}']";
 		$word = $this->_xml->xpath($xpath);
 		$wordString = functions::cleanForm($word[0]);   //strips tags
-		if ($emendations) {
-			$context["word"] = $this->_normalisePunctuation($word, $emendations, $tagContext, "word", $edit, $deletions);
+		if ($emendations || $edit || $deletions) {
+			$context["word"] = $this->_normalisePunctuation($word, $emendations, $tagContext, "word", $deleted, $edit, $deletions);
 		} else if ($tagContext) {
 			$context["word"] = '<div style="display:inline; margin-left:4px;"><mark class="hi">' . $wordString . '</mark></div>';
 		} else {
@@ -143,10 +193,23 @@ XPATH;
 			if (count($limitCheck) != count($post)+1) {
 				$context["postlimit"] = count($post);
 			}
-			$context["post"] = $this->_normalisePunctuation($post, $emendations, $tagContext, $section = "post", $edit, $deletions);
+			$context["post"] = $this->_normalisePunctuation($post, $emendations, $tagContext, "post", $deleted, $edit, $deletions);
+            if ($includeAnnotationTokens) {
+                foreach ($post as $i => $token) {
+                    $annotationTokens['post_' . ($i + 1)] = self::tokenSource($token, $containerSource) === $source;
+                }
+            }
+		}
+		if ($includeAnnotationTokens) {
+			$context['annotationTokens'] = $annotationTokens;
 		}
 		return $context;
 	}
+
+    private static function tokenSource(\SimpleXMLElement $token, string $container): string
+    {
+        return (string)($token->xpath('ancestor::*[local-name()="text"][1]/@ref')[0] ?? $container);
+    }
 
 
   /**
@@ -162,14 +225,14 @@ XPATH;
    *   startJoin => one of possible values : left, right, both, none
    *   endJoin => one of possible values : left, right, both, none
    */
-  private function _normalisePunctuation (array $chunk, $emendations, $tagContext, $section, $edit = 0, $deletions = null) {
+  private function _normalisePunctuation (array $chunk, $emendations, $tagContext, $section, bool &$deleted, $edit = 0, $deletions = null) {
   	$numTokens = count($chunk);
     $output = $startJoin = $endJoin = "";
     $rightJoin = true;  // should this token join to the next
 	//	$this->_collocateIds = lemmas::getCollocateIds($this->getFilename());
 		//used to track the position of each token in the pre/post context
 		$position = $section == "pre" ? $this->_preScope : 1; // the position of this token in the context
-	  $deleted = false; //flag to mark whether current token should be 'deleted'
+	  $lastDeletedToken = false;
     foreach ($chunk as $i => $element) {
       $followingToken = ($i < (count($chunk)-1)) ? $chunk[$i+1] : null;
       $followingJoin = $followingToken ? $followingToken->attributes()["join"] : "";
@@ -211,7 +274,8 @@ XPATH;
 			         </div>'
 				    : ' <span class="deletion">[...]</span> ';
 		    }
-	      if ($tokenId == $deletion->getTokenIdEnd()) {  //end of deletion
+	      if ($tokenId == $deletion->getTokenIdEnd()
+                  || ($tokenId == $deletion->getTokenIdStart() && $deletion->getTokenIdEnd() === '0')) {
 		      $lastDeletedToken = true;
 	      }
 	    }
@@ -230,7 +294,7 @@ XPATH;
 							$emType = $emendation->getType();
 							$emContent = $emendation->getContent();
 							$displayType = ($emType == "other") ? "" : $emType . " ";
-							$content = $emContent ? $displayType . $emContent : $emType;
+							$content = security::escape($emContent ? $displayType . $emContent : $emType);
 							if ($emendation->getPosition() == "before") {
 								$preEmendHtml .= '<span class="emendation">[' . $content . ']</span>';
 							}
@@ -245,7 +309,8 @@ XPATH;
 				} else if ($tagContext) {
 					$startOrEnd = $section == "pre" ? "start" : "end";
 					$token = '<a data-toggle="tooltip" data-html="true" class="contextLink ' . $section . '" data-position="' . $position . '"';
-					$token .= ' title="' . $startOrEnd . ' context with <em><strong>' . $element[0] . '</strong></em>">' . $element[0] . '</a>';
+					$title = $startOrEnd . ' context with <em><strong>' . functions::cleanForm($element) . '</strong></em>';
+                        $token .= ' title="' . security::escape($title) . '">' . functions::cleanForm($element) . '</a>';
 				} else {
 					$token = functions::cleanForm($element[0]); // ensure display of tags within the element (e.g. <abbr>)
 				}
@@ -281,9 +346,10 @@ XPATH;
   }
 
   private function _getDeletionsDropdown($token, $tokenId, $index) {
+    $tokenLabel = functions::cleanForm($token);
   	return <<<HTML
 			<div id="{$tokenId}" class="dropdown show d-inline deletion-select">
-		    <a class="dropdown-toggle collocateLink" href="#" id="dropdown_{$tokenId}" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false">{$token[0]}</a>
+		    <a class="dropdown-toggle collocateLink" href="#" id="dropdown_{$tokenId}" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false">{$tokenLabel}</a>
 			  <ul class="dropdown-menu dropdown-menu-right" aria-labelledby="dropdown_{$tokenId}">
 			      <li>
 							<a class="dropdown-item new-deletion" data-index="{$index}" tabindex="-1" href="#">start ellipsis here</a>
@@ -301,23 +367,23 @@ HTML;
 	 * @return html : the HTML required for dropdown options for the given emendation
 	 */
   private function _getEmendationsDropdown($token, $tokenId, $emendations) {
+    $tokenLabel = functions::cleanForm($token);
 	  $preEmendHtml = $postEmendHtml = "";
 	  foreach ($emendations as $emendation) {
 		  if ($tokenId == $emendation->getTokenId()) {
 		  	$emId = $emendation->getId();
 		  	$emType = $emendation->getType();
 		  	$emContent = $emendation->getContent();
-		  	$displayType = ($emType == "other") ? "" : $emType . " xx";
-		  	$content = $emContent ? $displayType . $emContent : $emType;     //perhaps do this in _getEmendationHtml ??
+
 		  	if ($emendation->getPosition() == "before") {
-		  		$preEmendHtml .= $this->_getEmendationHtml($emType, $content, $emId);
+                $preEmendHtml .= $this->_getEmendationHtml($emType, $emContent, $emId);
 			  }
 		  	if ($emendation->getPosition() == "after") {
 		  		$postEmendHtml .= $this->_getEmendationHtml($emType, $emContent, $emId);
 			  }
 		  }
 	  }
-  	$options = array("sic", "sc.", ":", "pr.", "MS", "erron. for ...", "Reference", "other");
+    $options = emendation::$types;
   	$optionHtml = "";
   	foreach ($options as $option) {
   		$optionHtml .= <<<HTML
@@ -327,7 +393,7 @@ HTML;
 	  return <<<HTML
 			{$preEmendHtml}
 			<div id="{$tokenId}" class="dropdown show d-inline emendation-select">
-		    <a class="dropdown-toggle collocateLink" href="#" id="dropdown_{$tokenId}" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false">{$token[0]}</a>
+		    <a class="dropdown-toggle collocateLink" href="#" id="dropdown_{$tokenId}" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false">{$tokenLabel}</a>
 			  <ul class="dropdown-menu dropdown-menu-right" aria-labelledby="dropdown_{$tokenId}">
 			      <li class="dropdown-submenu">
 							<a class="dropdown-item" tabindex="-1" href="#">insert before</a>
@@ -348,12 +414,14 @@ HTML;
   }
 
   private function _getEmendationHtml($type, $content, $emendationId) {
-  	$displayType = ($type == "other") ? "" : "{$type} ";
+    $label = security::escape($content === null || $content === '' ? $type : ($type === 'other' ? '' : "$type ") . $content);
+    $type = security::escape($type);
+    $content = security::escape($content);
   	$html = <<<HTML
 			<div id="emendation_{$emendationId}" class="dropdown show d-inline emendation-action">
 		    <a class="dropdown-toggle emendation collocateLink" href="#" id="dropdown_{$emendationId}" 
           data-type="{$type}" data-content="{$content}"
-          data-toggle="dropdown" aria-haspopup="true" aria-expanded="false"> [{$displayType}{$content}] 
+          data-toggle="dropdown" aria-haspopup="true" aria-expanded="false"> [{$label}]
         </a>
 	      <ul class="dropdown-menu dropdown-menu-right" aria-labelledby="dropdown_{$emendationId}">
 	        <li><a class="dropdown-item edit-emendation" data-id="{$emendationId}" tabindex="-1" href="#">edit</a></li>
