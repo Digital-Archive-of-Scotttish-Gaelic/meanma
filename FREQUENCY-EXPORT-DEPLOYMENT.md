@@ -39,3 +39,16 @@ frequency types with no filters and with minimum, maximum, POS, and order
 filters. Open each file in Excel or LibreOffice and confirm the filename,
 Gaelic text, numeric frequencies, complete row count, and Export details sheet.
 Also confirm that an anonymous export request redirects to sign-in.
+
+
+## Rebuild and publish a frequency candidate
+
+The deployed frequency resource lives in Elemental at `/db/apps/meanma/data/frequencies.xml`.
+The locally published index is separate from the tracked September XML snapshot.
+Use the [coordinated deployment runbook](docs/CHRONOLOGICAL_SEARCH.md) for schema and module changes.
+
+1. Stabilize the target corpus and capture its inventory. Run `php build-frequencies.php --output /private/candidate-dir/frequencies.xml` with a private mode-`0700` output directory outside the checkout. Use the intended Elemental origin and configured credentials. The builder reads each source resource once and assigns each word token to its nearest text. Nested parent and child references contribute each token once.
+2. Retain the candidate, SHA-256 and matching manifest. The manifest records text references, resource identities and revisions, checksums, token counts and POS totals. Reconcile candidate totals and the full manifest against the source inventory. The local 17 November release had 836 references, 813 XML resources, 33,819,485 word tokens, 43,153 lemmas and 402,335 word forms. Derive the target's expected totals from its own corpus. If the source changes, rebuild and verify a new private candidate.
+3. Test on disposable Elemental with the existing API. Compare bounded lemma and word-form filters, sorting, page boundaries, empty results and authenticated XLSX files. Keep the candidate and manifest with the release evidence.
+4. For approved publication, verify corpus revisions again. Archive the active XML and record its checksum, path, document identity, permissions and timestamp. Replace the frequency resource, then verify the read-back, generations and totals, representative API pages and exports. Elemental may reserialize XML. If so, compare the exact rehearsed serialization and verify that the transformation preserves all candidate content.
+5. If verification fails, restore the archived resource and verify its checksum, permissions, generation, totals and bounded API results. Reconcile any changes to the corpus with the paired deployment rollback.
