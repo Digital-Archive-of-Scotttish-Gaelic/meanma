@@ -3,7 +3,6 @@
 namespace controllers;
 use DomainException;
 use models;
-use views;
 
 class frequency
 {
@@ -19,6 +18,7 @@ class frequency
     private function export(): void
     {
         models\security::requireMethod('GET');
+        session_write_close();
         ob_start();
         $outputPath = null;
         try {
@@ -27,7 +27,7 @@ class frequency
                 throw new \RuntimeException('Unable to create the export file.');
             }
             $export = new models\frequencyexport();
-            $result = $export->write($_GET, $outputPath);
+            $result = $export->write($_GET, $outputPath, models\frequency::requestDeadline());
             while (ob_get_level() > 0) {
                 ob_end_clean();
             }
@@ -49,9 +49,12 @@ class frequency
                 ob_end_clean();
             }
             error_log('Frequency export failed: ' . $exception->getMessage());
-            http_response_code(502);
+            $timedOut = $exception instanceof \RuntimeException && $exception->getCode() === 504;
+            http_response_code($timedOut ? 504 : 502);
             header('Content-Type: text/plain; charset=utf-8');
-            echo 'The frequency export could not be generated.';
+            echo $timedOut
+                ? 'The Excel export timed out. Narrow the filters and try again.'
+                : 'The frequency export could not be generated.';
         } finally {
             if (is_string($outputPath) && is_file($outputPath)) {
                 unlink($outputPath);

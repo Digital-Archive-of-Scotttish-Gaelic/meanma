@@ -55,7 +55,7 @@ env "${database_env[@]}" MEANMA_DB_NAME="$test_db" MEANMA_APP_ORIGIN="http://127
 MEANMA_ALLOW_INSECURE_ORIGIN=1 MEANMA_COOKIE_SECURE=0 MEANMA_DISABLE_EMAIL=1 \
 MEANMA_RATE_LIMIT_DIR="$test_tmp/rates" MEANMA_EXPORT_TMP_DIR="$test_tmp/exports" \
 MEANMA_FREQUENCY_API_ORIGIN="http://127.0.0.1:$api_port" \
-php -S "127.0.0.1:$app_port" -t "$repo_dir" >"$test_tmp/app.log" 2>&1 &
+php -d max_execution_time=6 -S "127.0.0.1:$app_port" -t "$repo_dir" >"$test_tmp/app.log" 2>&1 &
 app_pid=$!
 
 for attempt in {1..30}; do
@@ -119,6 +119,50 @@ http_status=$(curl -sS -b "$test_tmp/user.cookies" -o "$test_tmp/invalid.txt" -w
   "http://127.0.0.1:$app_port/index.php?m=frequency&a=export&type=invalid")
 assert_status 400 "$http_status" 'Invalid frequency export parameters'
 grep -q 'Invalid frequency type' "$test_tmp/invalid.txt" || { print -u2 'FAIL: invalid parameter response was unclear'; exit 1; }
+checks=$((checks + 1))
+
+ajax="http://127.0.0.1:$app_port/ajax.php?action=getFrequencies"
+request_list() {
+  local expected=$1 query=$2
+  local actual
+  actual=$(curl -sS -b "$test_tmp/user.cookies" -o "$test_tmp/list.json" -w '%{http_code}' "$ajax&$query")
+  assert_status "$expected" "$actual" "Frequency list $query"
+}
+
+request_list 200 'type=lemma&pos=n&min=8&max=8&order=asc&start=51&limit=25'
+php -r '$r=json_decode(file_get_contents($argv[1]),true,512,JSON_THROW_ON_ERROR);
+    if($r["type"]!=="lemma" || $r["pos"]!=="n" || $r["min"]!==8 || $r["max"]!==8 || $r["order"]!=="asc" ||
+       $r["total"]!==738 || $r["start"]!==51 || count($r["rows"])!==25 ||
+       $r["rows"][0]!==["term"=>"lemma-51","frequency"=>8]) exit(1);' "$test_tmp/list.json"
+checks=$((checks + 1))
+request_list 200 'type=word-form&pos=n&min=1000&max=1010&order=desc&start=26&limit=25'
+php -r '$r=json_decode(file_get_contents($argv[1]),true,512,JSON_THROW_ON_ERROR);
+    if($r["type"]!=="word-form" || $r["pos"]!=="n" || $r["min"]!==1000 || $r["max"]!==1010 ||
+       $r["order"]!=="desc" || $r["total"]!==28 || $r["start"]!==26 || count($r["rows"])!==3 ||
+       array_column($r["rows"],"frequency")!==[1002,1002,1001]) exit(1);' "$test_tmp/list.json"
+checks=$((checks + 1))
+for query in 'type=bad' 'order=bad' 'pos%5B%5D=n' 'min=1e3' 'min=8&max=7' 'limit%5B%5D=2' 'min=9223372036854775808'; do
+  request_list 400 "$query"
+done
+request_list 502 'pos=broken'
+grep -q 'invalid response' "$test_tmp/list.json"
+checks=$((checks + 1))
+
+actual=$(curl -sS -X POST -b "$test_tmp/user.cookies" -H 'Accept: application/json' -D "$test_tmp/post.headers" -o /dev/null -w '%{http_code}' "$ajax")
+assert_status 405 "$actual" 'Frequency list rejects POST'
+assert_header '^Allow: GET' "$test_tmp/post.headers" 'List GET method header'
+actual=$(curl -sS -X POST -b "$test_tmp/user.cookies" -D "$test_tmp/post.headers" -o /dev/null -w '%{http_code}' \
+    "http://127.0.0.1:$app_port/index.php?m=frequency&a=export&type=lemma")
+assert_status 405 "$actual" 'Frequency export rejects POST'
+assert_header '^Allow: GET' "$test_tmp/post.headers" 'Export GET method header'
+
+actual=$(curl -sS --max-time 10 -b "$test_tmp/user.cookies" -D "$test_tmp/timeout.headers" -o "$test_tmp/timeout.txt" -w '%{http_code}' \
+    "http://127.0.0.1:$app_port/index.php?m=frequency&a=export&type=lemma&pos=slow&min=2&max=2000")
+assert_status 504 "$actual" 'Slow second batch returns a controlled export timeout'
+assert_header '^Content-Type: text/plain' "$test_tmp/timeout.headers" 'Timeout is returned as text'
+grep -q 'Narrow the filters and try again' "$test_tmp/timeout.txt"
+checks=$((checks + 1))
+[[ -z "$(find "$test_tmp/exports" -mindepth 1 -maxdepth 1 -print -quit)" ]]
 checks=$((checks + 1))
 
 print "Frequency export HTTP checks: $checks"

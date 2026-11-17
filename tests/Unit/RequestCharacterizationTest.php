@@ -78,7 +78,7 @@ final class RequestCharacterizationTest extends TestCase
         ], frequency::normalizeRequestParameters([
             'type' => 'word-form',
             'pos' => 'noun',
-            'min' => 0,
+            'min' => 1,
             'max' => 20,
             'start' => -4,
             'limit' => 900,

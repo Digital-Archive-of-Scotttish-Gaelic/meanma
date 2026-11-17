@@ -52,3 +52,8 @@ Use the [coordinated deployment runbook](docs/CHRONOLOGICAL_SEARCH.md) for schem
 3. Test on disposable Elemental with the existing API. Compare bounded lemma and word-form filters, sorting, page boundaries, empty results and authenticated XLSX files. Keep the candidate and manifest with the release evidence.
 4. For approved publication, verify corpus revisions again. Archive the active XML and record its checksum, path, document identity, permissions and timestamp. Replace the frequency resource, then verify the read-back, generations and totals, representative API pages and exports. Elemental may reserialize XML. If so, compare the exact rehearsed serialization and verify that the transformation preserves all candidate content.
 5. If verification fails, restore the archived resource and verify its checksum, permissions, generation, totals and bounded API results. Reconcile any changes to the corpus with the paired deployment rollback.
+
+The browser displays progress and keeps one export in flight. If a broad export reaches the
+web request's time budget, it returns HTTP 504 and asks the user to narrow the filters.
+The Excel row limit still applies. Unfiltered exports may show a blank POS column when
+the frequency API supplies no POS breakdown.

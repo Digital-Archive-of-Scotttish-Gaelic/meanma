@@ -374,9 +374,11 @@
         <div class="frequency-toolbar-actions">
             <button type="submit" class="btn btn-primary">Apply filters</button>
             <button type="button" id="frequencyReset" class="btn btn-outline-secondary">Reset</button>
-            <a id="frequencyExport" class="btn btn-success" href="index.php?m=frequency&amp;a=export">Export to Excel</a>
+            <button type="button" id="frequencyExport" class="btn btn-success" disabled>Export to Excel</button>
         </div>
     </form>
+
+    <p id="frequencyExportStatus" class="mt-2 mb-1" role="status" hidden></p>
 
     <div class="frequency-meta">
         <span id="frequencyResultSummary"></span>
@@ -388,7 +390,7 @@
         Loading frequency list...
     </div>
 
-    <div id="frequencyError" class="frequency-error" style="display:none;"></div>
+    <div id="frequencyError" class="frequency-error" role="alert" style="display:none;"></div>
 
     <div id="frequencyGrid" class="frequency-grid" style="display:none;"></div>
 
@@ -416,10 +418,11 @@ $(function () {
     let currentPage = 1;
     let totalResults = 0;
     let currentLimit = 50;
-
-    function escapeHtml(value) {
-        return $('<div>').text(value == null ? '' : String(value)).html();
-    }
+    let appliedFilters = null;
+    let pendingList = null;
+    let listLoading = false;
+    let listSequence = 0;
+    let exportPending = false;
 
     function numberFormat(value) {
         return Number(value || 0).toLocaleString('en-GB');
@@ -472,50 +475,89 @@ $(function () {
         };
     }
 
-    function buildApiUrl(page) {
-        const filters = getFilters();
-        const start = ((page - 1) * filters.limit) + 1;
+    function filterParameters(filters) {
+        const params = new URLSearchParams({type: filters.type});
+        for (const name of ['pos', 'min', 'max', 'order']) {
+            if (filters[name] !== '') {
+                params.set(name, filters[name]);
+            }
+        }
+        return params;
+    }
 
-        const params = new URLSearchParams();
+    function buildApiUrl(filters, start) {
+        const params = filterParameters(filters);
         params.set('action', 'getFrequencies');
-        params.set('type', filters.type);
-
-        if (filters.pos !== '') {
-            params.set('pos', filters.pos);
-        }
-
-        if (filters.min !== '') {
-            params.set('min', filters.min);
-        }
-
-        if (filters.max !== '') {
-            params.set('max', filters.max);
-        }
-
-        params.set('order', filters.order);
         params.set('start', start);
         params.set('limit', filters.limit);
-
         return frequencyApi + '?' + params.toString();
     }
 
-    function updateExportUrl() {
-        const filters = getFilters();
-        const params = new URLSearchParams();
+    function canExport() {
+        if (exportPending || listLoading || !appliedFilters) {
+            return false;
+        }
+        const selected = getFilters();
+        return Object.keys(appliedFilters).every(name => selected[name] === appliedFilters[name]);
+    }
+
+    function updateExportButton() {
+        $('#frequencyExport').prop('disabled', !canExport());
+    }
+
+    function exportStatus(message, failed = false) {
+        $('#frequencyExportStatus')
+            .text(message)
+            .toggleClass('text-danger', failed)
+            .prop('hidden', !message);
+    }
+
+    async function downloadExcel() {
+        if (!canExport()) {
+            return;
+        }
+        const params = filterParameters(appliedFilters);
         params.set('m', 'frequency');
         params.set('a', 'export');
-        params.set('type', filters.type);
-        if (filters.pos !== '') {
-            params.set('pos', filters.pos);
+        exportPending = true;
+        updateExportButton();
+        exportStatus('Preparing Excel download…');
+
+        try {
+            const response = await fetch('index.php?' + params.toString(), {credentials: 'same-origin'});
+            if (response.redirected || response.status === 401) {
+                throw new Error('Your session has expired. Reload the page and sign in again.');
+            }
+            if (!response.ok) {
+                const type = response.headers.get('Content-Type') || '';
+                const message = type.startsWith('text/plain') && [400, 502, 504].includes(response.status)
+                    ? await response.text()
+                    : '';
+                throw new Error(message || 'The Excel export could not be downloaded. Please try again.');
+            }
+            const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+            const disposition = response.headers.get('Content-Disposition') || '';
+            const filename = disposition.match(/filename="(meanma-(?:lemma|word-form)-frequency-\d{4}-\d{2}-\d{2}\.xlsx)"/i);
+            if (response.headers.get('Content-Type') !== mime || !filename) {
+                throw new Error('The server did not return an Excel file. Please try again.');
+            }
+            const url = URL.createObjectURL(await response.blob());
+            const download = document.createElement('a');
+            download.href = url;
+            download.download = filename[1];
+            document.body.append(download);
+            download.click();
+            download.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            exportStatus('Excel download started.');
+        } catch (error) {
+            exportStatus(error instanceof TypeError
+                ? 'Unable to download Excel. Check your connection and try again.'
+                : error.message, true);
+        } finally {
+            exportPending = false;
+            updateExportButton();
         }
-        if (filters.min !== '') {
-            params.set('min', filters.min);
-        }
-        if (filters.max !== '') {
-            params.set('max', filters.max);
-        }
-        params.set('order', filters.order);
-        $('#frequencyExport').attr('href', 'index.php?' + params.toString());
     }
 
     function normaliseEntries(data) {
@@ -531,7 +573,7 @@ $(function () {
         });
     }
 
-    function renderGrid(entries, start) {
+    function renderGrid(entries, start, type) {
         const $grid = $('#frequencyGrid');
         $grid.empty();
 
@@ -545,8 +587,7 @@ $(function () {
          * Sketch Engine scanning pattern. CSS then reduces the number of
          * columns responsively.
          */
-        const filters = getFilters();
-        const typeLabel = filters.type === 'word-form' ? 'Word form' : 'Lemma';
+        const typeLabel = type === 'word-form' ? 'Word form' : 'Lemma';
         const desiredBlocks = 5;
         const rowsPerBlock = Math.ceil(entries.length / desiredBlocks);
 
@@ -590,7 +631,7 @@ $(function () {
                 });
 
                 const $lemmaLink = $('<a>', {
-                    href: termHref(term, filters.type),
+                    href: termHref(term, type),
                     class: 'frequency-lemma-link',
                     'data-term': term,
                     text: term,
@@ -632,7 +673,7 @@ $(function () {
             returnedCount > 0
                 ? numberFormat(start) + '–' + numberFormat(end) +
                   ' of ' + numberFormat(totalResults)
-                : 'No matching lemmas'
+                : 'No matching results'
         );
 
         $('#frequencyFirst, #frequencyPrevious')
@@ -644,28 +685,35 @@ $(function () {
         $('#frequencyFooter').show();
     }
 
-    function loadFrequencyPage(page) {
-        currentPage = Math.max(1, page);
-
-        const filters = getFilters();
-        currentLimit = filters.limit;
-
-        const start = ((currentPage - 1) * currentLimit) + 1;
+    function loadFrequencyPage(page, filters = appliedFilters) {
+        if (!filters) {
+            return;
+        }
+        const sequence = ++listSequence;
+        pendingList?.abort();
+        listLoading = true;
+        updateExportButton();
+        if (!exportPending) {
+            exportStatus('');
+        }
+        const start = ((page - 1) * filters.limit) + 1;
 
         $('#frequencyError').hide().empty();
         $('#frequencyGrid').hide().empty();
         $('#frequencyFooter').hide();
         $('#frequencyLoading').show();
 
-        $.ajax({
-            url: buildApiUrl(currentPage),
+        pendingList = $.ajax({
+            url: buildApiUrl(filters, start),
             method: 'GET',
             dataType: 'json',
             cache: false,
 
             success: function (data) {
-
-                if (!data || data.error) {
+                if (sequence !== listSequence) {
+                    return;
+                }
+                if (!data || data.error || !Array.isArray(data.rows)) {
                     showError(
                         data && data.error
                             ? data.error
@@ -674,6 +722,9 @@ $(function () {
                     return;
                 }
 
+                appliedFilters = filters;
+                currentLimit = filters.limit;
+                currentPage = page;
                 totalResults = parseInt(data.total, 10) || 0;
 
                 const apiStart =
@@ -713,22 +764,30 @@ $(function () {
                         : ''
                 );
 
-                renderGrid(entries, apiStart);
+                renderGrid(entries, apiStart, data.type);
                 updatePagination(apiStart, entries.length);
 
                 $('#frequencyLoading').hide();
             },
 
-            error: function (xhr, status, error) {
-                showError(
-                    'Unable to load the frequency list.' +
-                    (error ? ' ' + error : '')
-                );
+            error: function (xhr, status) {
+                if (sequence === listSequence && status !== 'abort') {
+                    showError(xhr.responseJSON?.error || 'Unable to load the frequency list. Please try again.');
+                }
+            },
+
+            complete: function () {
+                if (sequence === listSequence) {
+                    pendingList = null;
+                    listLoading = false;
+                    updateExportButton();
+                }
             }
         });
     }
 
     function showError(message) {
+        appliedFilters = null;
         $('#frequencyLoading').hide();
         $('#frequencyGrid').hide();
         $('#frequencyFooter').hide();
@@ -738,23 +797,27 @@ $(function () {
             .show();
     }
 
-    $('#frequencyFilters').on('submit', function (event) {
-        event.preventDefault();
-
-        const min = parseInt($('#frequencyMin').val(), 10);
-        const maxRaw = $('#frequencyMax').val();
-        const max = maxRaw === '' ? null : parseInt(maxRaw, 10);
-
-        if (max !== null && !Number.isNaN(min) && max < min) {
-            $('#frequencyError')
-                .text('Maximum frequency must be greater than or equal to minimum frequency.')
-                .show();
+    function applyFilters() {
+        const filters = getFilters();
+        const positiveInteger = value => /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Number(value));
+        if (!positiveInteger(filters.min) || (filters.max !== '' && !positiveInteger(filters.max))) {
+            $('#frequencyError').text('Enter a positive whole number for each frequency limit.').show();
+            updateExportButton();
             return;
         }
+        if (filters.max !== '' && Number(filters.max) < Number(filters.min)) {
+            $('#frequencyError').text('Maximum frequency must be greater than or equal to minimum frequency.').show();
+            updateExportButton();
+            return;
+        }
+        loadFrequencyPage(1, filters);
+    }
 
-        updateExportUrl();
-        loadFrequencyPage(1);
+    $('#frequencyFilters').on('submit', function (event) {
+        event.preventDefault();
+        applyFilters();
     });
+    $('#frequencyPos, #frequencyMin, #frequencyMax').on('input change', updateExportButton);
 
     $('#frequencyReset').on('click', function () {
         $('#frequencyType').val('lemma');
@@ -763,28 +826,11 @@ $(function () {
         $('#frequencyMax').val('');
         $('#frequencyOrder').val('desc');
         $('#frequencyLimit').val('50');
-
-        updateExportUrl();
-        loadFrequencyPage(1);
+        applyFilters();
     });
 
-    $('#frequencyType').on('change', function () {
-        updateExportUrl();
-        loadFrequencyPage(1);
-    });
-
-    $('#frequencyLimit').on('change', function () {
-        loadFrequencyPage(1);
-    });
-
-    $('#frequencyOrder').on('change', function () {
-        updateExportUrl();
-        loadFrequencyPage(1);
-    });
-
-    $('#frequencyExport').on('click', function () {
-        updateExportUrl();
-    });
+    $('#frequencyType, #frequencyLimit, #frequencyOrder').on('change', applyFilters);
+    $('#frequencyExport').on('click', downloadExcel);
 
     $('#frequencyFirst').on('click', function () {
         if (currentPage > 1) {
@@ -831,7 +877,6 @@ $(function () {
         }
     });
 
-    updateExportUrl();
-    loadFrequencyPage(1);
+    applyFilters();
 });
 </script>

@@ -16,13 +16,13 @@ final class frequencyexport
     public const BATCH_SIZE = 500;
     public const MAX_DATA_ROWS = 1048575;
 
-    /** @var callable(array):array */
+    /** @var callable(array, ?float):array */
     private $fetchBatch;
 
     public function __construct(?callable $fetchBatch = null)
     {
-        $this->fetchBatch = $fetchBatch ?? static fn(array $params): array =>
-            (new frequency())->getResults($params);
+        $this->fetchBatch = $fetchBatch ?? static fn(array $params, ?float $deadline): array =>
+            (new frequency())->getResults($params, $deadline);
     }
 
     public static function temporaryDirectory(): string
@@ -40,42 +40,16 @@ final class frequencyexport
      */
     public static function normalizeParameters(array $params): array
     {
-        foreach (['type', 'pos', 'min', 'max', 'order'] as $name) {
-            if (isset($params[$name]) && !is_scalar($params[$name])) {
-                throw new DomainException('Invalid frequency export parameters.');
-            }
-        }
-
-        $type = (string) ($params['type'] ?? 'lemma');
-        if (!in_array($type, ['lemma', 'word-form'], true)) {
-            throw new DomainException('Invalid frequency type.');
-        }
-        $order = (string) ($params['order'] ?? 'desc');
-        if (!in_array($order, ['asc', 'desc'], true)) {
-            throw new DomainException('Invalid frequency order.');
-        }
-        $pos = trim((string) ($params['pos'] ?? ''));
-        if ($pos !== '' && !preg_match('/^[\p{L}\p{N}_.-]{1,32}$/u', $pos)) {
-            throw new DomainException('Invalid part-of-speech filter.');
-        }
-        $min = self::positiveInteger($params['min'] ?? 1, 'minimum frequency');
-        $max = ($params['max'] ?? '') === ''
-            ? null
-            : self::positiveInteger($params['max'], 'maximum frequency');
-        if ($max !== null && $max < $min) {
-            throw new DomainException('Maximum frequency must be greater than or equal to minimum frequency.');
-        }
-
-        return compact('type', 'pos', 'min', 'max', 'order');
+        return frequency::normalizeFilters($params);
     }
 
     /**
      * @return array{filename:string,rows:int,type:string,batches:int}
      */
-    public function write(array $params, string $outputPath): array
+    public function write(array $params, string $outputPath, ?float $deadline = null): array
     {
         $filters = self::normalizeParameters($params);
-        $first = $this->fetch($filters, 1);
+        $first = $this->fetch($filters, 1, $deadline);
         $total = $this->validateBatch($first, 1, null);
         if ($total > self::MAX_DATA_ROWS) {
             throw new DomainException('The filtered result exceeds the Excel worksheet row limit. Narrow the filters and try again.');
@@ -120,7 +94,7 @@ final class frequencyexport
                     if ($written === $total) {
                         break;
                     }
-                    $batch = $this->fetch($filters, $written + 1);
+                    $batch = $this->fetch($filters, $written + 1, $deadline);
                 }
                 if ($written !== $total) {
                     throw new RuntimeException('The frequency API ended before all matching results were exported.');
@@ -159,22 +133,13 @@ final class frequencyexport
         }
     }
 
-    private static function positiveInteger(mixed $value, string $label): int
-    {
-        $string = (string) $value;
-        if (!preg_match('/^[1-9][0-9]*$/', $string)) {
-            throw new DomainException('Invalid ' . $label . '.');
-        }
-        return (int) $string;
-    }
-
-    private function fetch(array $filters, int $start): array
+    private function fetch(array $filters, int $start, ?float $deadline): array
     {
         $request = $filters;
         $request['start'] = $start;
         $request['limit'] = self::BATCH_SIZE;
         $request['include_pos_counts'] = true;
-        return ($this->fetchBatch)($request);
+        return ($this->fetchBatch)($request, $deadline);
     }
 
     private function validateBatch(array $batch, int $expectedStart, ?int $expectedTotal): int

@@ -544,26 +544,21 @@ case "editLemma":
         echo json_encode($fh->getContext($id, 12, 12));
         break;
     case "getFrequencies":
+        security::requireMethod('GET');
+        session_write_close();
+        header('Content-Type: application/json; charset=utf-8');
 
-        $frequency = new frequency();
-
-        $params = [
-            "type"  => $_GET["type"] ?? "lemma",
-            "pos"   => $_GET["pos"] ?? "",
-            "min"   => $_GET["min"] ?? "1",
-            "max"   => $_GET["max"] ?? "",
-            "start" => $_GET["start"] ?? "1",
-            "limit" => $_GET["limit"] ?? "50",
-            "order" => $_GET["order"] ?? "desc"
-        ];
-
-        header("Content-Type: application/json; charset=utf-8");
-
-        echo json_encode(
-            $frequency->getResults($params),
-            JSON_UNESCAPED_UNICODE
-        );
-
+        try {
+            $params = array_intersect_key($_GET, array_flip(['type', 'pos', 'min', 'max', 'start', 'limit', 'order']));
+            $result = (new frequency())->getResults($params, frequency::requestDeadline());
+            echo json_encode($result, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        } catch (\DomainException $exception) {
+            http_response_code(400);
+            echo json_encode(['error' => $exception->getMessage()]);
+        } catch (RuntimeException $exception) {
+            http_response_code($exception->getCode() === 504 ? 504 : 502);
+            echo json_encode(['error' => $exception->getMessage()]);
+        }
         break;
     default:
 		echo json_encode(array("error"=>"undefined action"));
