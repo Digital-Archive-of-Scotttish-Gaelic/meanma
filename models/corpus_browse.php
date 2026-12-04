@@ -267,10 +267,13 @@ SQL;
    * Queries the DB for a list of text info
    * @return array of text and writer information
    */
-  public function getTextList() {
+  public function getTextList($parentsOnly = true) {
     $sql = <<<SQL
       SELECT * FROM text
 SQL;
+    if ($parentsOnly) {
+        $sql .= " WHERE partOf IS NULL";
+    }
     $results = $this->_db->fetch($sql);
     usort($results, static fn(array $a, array $b): int => textidentifier::compare((string)$a['id'], (string)$b['id']));
     $textsInfo = [];

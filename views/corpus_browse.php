@@ -428,7 +428,7 @@ HTML;
 				<tbody>
 					<tr><td>title</td><td>{$title}</td></tr>
 					<tr><td>short title</td><td>{$shortTitle}</td></tr>
-					{$this->_getWritersHtml()}
+				
 					{$this->_getDateHtml()}
 					{$this->_getLevelHtml()}
 					{$this->_getReferenceTemplateHtml()}
@@ -474,7 +474,7 @@ HTML;
 		if (!$this->_model->getReferenceTemplate()) {
 			return "";
 		}
-		$reference = models\security::escape($this->_model->getReferenceTemplate());
+		$reference = $this->_model->getReferenceTemplate();
 		return "<tr><td>reference template</td><td>{$reference}</td></tr>";
 	}
 
